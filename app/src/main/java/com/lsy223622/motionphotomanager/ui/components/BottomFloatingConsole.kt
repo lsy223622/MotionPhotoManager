@@ -1,11 +1,13 @@
 package com.lsy223622.motionphotomanager.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateColor
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,6 +16,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -66,12 +69,31 @@ import com.lsy223622.motionphotomanager.R
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.ui.UiState
-import kotlinx.coroutines.delay
 
 private data class AnimatedThumbnailItem(
     val photo: MotionPhoto,
     val visibilityState: MutableTransitionState<Boolean>
 )
+
+private enum class ConsoleMode {
+    Idle,
+    Selecting,
+    Confirming,
+    Processing,
+    Stopping
+}
+
+private enum class LeftLabelMode {
+    Idle,
+    Selecting,
+    Processing
+}
+
+private enum class PrimaryButtonLabelMode {
+    Action,
+    Confirm,
+    Stop
+}
 
 private const val BYTES_PER_MB = 1024.0 * 1024.0
 
@@ -90,10 +112,22 @@ fun BottomFloatingConsole(
     val collapsedConsoleHeight = 80.dp
     val cancelActionButtonWidth = 92.dp
     val confirmActionButtonWidth = 100.dp
-    val consoleHeight by animateDpAsState(
-        targetValue = if (showExpandedConsole) 140.dp else collapsedConsoleHeight,
-        label = "ConsoleHeight"
+    val consoleMode = when {
+        uiState.isProcessing && uiState.isStopRequested -> ConsoleMode.Stopping
+        uiState.isProcessing -> ConsoleMode.Processing
+        uiState.isConfirming && isSelecting -> ConsoleMode.Confirming
+        isSelecting -> ConsoleMode.Selecting
+        else -> ConsoleMode.Idle
+    }
+    val consoleTransition = updateTransition(
+        targetState = consoleMode,
+        label = "BottomConsoleTransition"
     )
+    val consoleHeight by consoleTransition.animateDp(
+        label = "ConsoleHeight"
+    ) { mode ->
+        if (mode == ConsoleMode.Idle) collapsedConsoleHeight else 140.dp
+    }
     val animatedThumbnailItems = remember { mutableStateListOf<AnimatedThumbnailItem>() }
     val thumbnailListState = rememberLazyListState()
     var previousDisplayPhotoIds by remember { mutableStateOf<List<Long>>(emptyList()) }
@@ -149,136 +183,65 @@ fun BottomFloatingConsole(
     }
     val processingThumbnailIndicatorColor = MaterialTheme.colorScheme.primary
 
-    val actionButtonContainerColor by animateColorAsState(
-        targetValue = if (isSelecting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f),
-        animationSpec = tween(durationMillis = 220),
-        label = "ActionButtonContainerColor"
-    )
-    val actionButtonContentColor by animateColorAsState(
-        targetValue = if (isSelecting) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(durationMillis = 220),
-        label = "ActionButtonContentColor"
-    )
-    val primaryButtonContainerColor by animateColorAsState(
-        targetValue = when {
-            uiState.isProcessing && uiState.isStopRequested -> MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
-            uiState.isProcessing -> MaterialTheme.colorScheme.error
-            uiState.isConfirming -> MaterialTheme.colorScheme.primary
-            else -> actionButtonContainerColor
-        },
-        animationSpec = tween(durationMillis = 220),
+    val primaryButtonContainerColor by consoleTransition.animateColor(
+        transitionSpec = { tween(durationMillis = 220) },
         label = "PrimaryButtonContainerColor"
-    )
-    val primaryButtonContentColor by animateColorAsState(
-        targetValue = when {
-            uiState.isProcessing -> MaterialTheme.colorScheme.onError
-            uiState.isConfirming -> MaterialTheme.colorScheme.onPrimary
-            else -> actionButtonContentColor
-        },
-        animationSpec = tween(durationMillis = 220),
+    ) { mode ->
+        when (mode) {
+            ConsoleMode.Stopping -> MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+            ConsoleMode.Processing -> MaterialTheme.colorScheme.error
+            ConsoleMode.Selecting, ConsoleMode.Confirming -> MaterialTheme.colorScheme.primary
+            ConsoleMode.Idle -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+        }
+    }
+    val primaryButtonContentColor by consoleTransition.animateColor(
+        transitionSpec = { tween(durationMillis = 220) },
         label = "PrimaryButtonContentColor"
-    )
-    val cancelButtonContainerColor by animateColorAsState(
-        targetValue = MaterialTheme.colorScheme.secondary,
-        animationSpec = tween(durationMillis = 220),
-        label = "CancelButtonContainerColor"
-    )
-    val cancelButtonContentColor by animateColorAsState(
-        targetValue = MaterialTheme.colorScheme.onSecondary,
-        animationSpec = tween(durationMillis = 220),
-        label = "CancelButtonContentColor"
-    )
-    val cancelButtonWidth by animateDpAsState(
-        targetValue = if (uiState.isConfirming && !uiState.isProcessing) cancelActionButtonWidth else 0.dp,
-        animationSpec = tween(durationMillis = 220),
+    ) { mode ->
+        when (mode) {
+            ConsoleMode.Processing, ConsoleMode.Stopping -> MaterialTheme.colorScheme.onError
+            ConsoleMode.Selecting, ConsoleMode.Confirming -> MaterialTheme.colorScheme.onPrimary
+            ConsoleMode.Idle -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
+    }
+    val cancelButtonWidth by consoleTransition.animateDp(
+        transitionSpec = { tween(durationMillis = 220) },
         label = "CancelButtonWidth"
-    )
-    val confirmButtonWidth by animateDpAsState(
-        targetValue = if (uiState.isConfirming || uiState.isProcessing) confirmActionButtonWidth else 152.dp,
-        animationSpec = tween(durationMillis = 220),
+    ) { mode ->
+        if (mode == ConsoleMode.Confirming) cancelActionButtonWidth else 0.dp
+    }
+    val confirmButtonWidth by consoleTransition.animateDp(
+        transitionSpec = { tween(durationMillis = 220) },
         label = "ConfirmButtonWidth"
-    )
-    val actionButtonsGap by animateDpAsState(
-        targetValue = if (uiState.isConfirming && !uiState.isProcessing) 8.dp else 0.dp,
-        animationSpec = tween(durationMillis = 220),
+    ) { mode ->
+        when (mode) {
+            ConsoleMode.Confirming, ConsoleMode.Processing, ConsoleMode.Stopping -> confirmActionButtonWidth
+            ConsoleMode.Idle, ConsoleMode.Selecting -> 152.dp
+        }
+    }
+    val actionButtonsGap by consoleTransition.animateDp(
+        transitionSpec = { tween(durationMillis = 220) },
         label = "ActionButtonsGap"
-    )
-    val cancelTextAlpha by animateFloatAsState(
-        targetValue = if (uiState.isConfirming && !uiState.isProcessing) 1f else 0f,
-        animationSpec = tween(durationMillis = 180),
-        label = "CancelTextAlpha"
-    )
-    val cancelButtonAlpha by animateFloatAsState(
-        targetValue = if (uiState.isConfirming && !uiState.isProcessing) 1f else 0f,
-        animationSpec = tween(durationMillis = 180),
+    ) { mode ->
+        if (mode == ConsoleMode.Confirming) 8.dp else 0.dp
+    }
+    val cancelButtonAlpha by consoleTransition.animateFloat(
+        transitionSpec = { tween(durationMillis = 180) },
         label = "CancelButtonAlpha"
-    )
+    ) { mode ->
+        if (mode == ConsoleMode.Confirming) 1f else 0f
+    }
 
-    val targetLeftLabel = when {
-        uiState.isProcessing -> "processing"
-        isSelecting -> "selecting"
-        else -> "idle"
+    val leftLabelMode = when (consoleMode) {
+        ConsoleMode.Processing, ConsoleMode.Stopping -> LeftLabelMode.Processing
+        ConsoleMode.Selecting, ConsoleMode.Confirming -> LeftLabelMode.Selecting
+        ConsoleMode.Idle -> LeftLabelMode.Idle
     }
-    var visibleLeftLabel by remember { mutableStateOf(targetLeftLabel) }
-    var showLeftLabel by remember { mutableStateOf(true) }
-    LaunchedEffect(targetLeftLabel) {
-        if (targetLeftLabel == visibleLeftLabel) {
-            showLeftLabel = true
-        } else {
-            showLeftLabel = false
-            delay(90)
-            visibleLeftLabel = targetLeftLabel
-            showLeftLabel = true
-        }
+    val primaryLabelMode = when (consoleMode) {
+        ConsoleMode.Processing, ConsoleMode.Stopping -> PrimaryButtonLabelMode.Stop
+        ConsoleMode.Confirming -> PrimaryButtonLabelMode.Confirm
+        ConsoleMode.Idle, ConsoleMode.Selecting -> PrimaryButtonLabelMode.Action
     }
-    val idleTextAlpha by animateFloatAsState(
-        targetValue = if (showLeftLabel && visibleLeftLabel == "idle") 1f else 0f,
-        animationSpec = tween(durationMillis = 90),
-        label = "IdleTextAlpha"
-    )
-    val selectingTextAlpha by animateFloatAsState(
-        targetValue = if (showLeftLabel && visibleLeftLabel == "selecting") 1f else 0f,
-        animationSpec = tween(durationMillis = 90),
-        label = "SelectingTextAlpha"
-    )
-    val processingTextAlpha by animateFloatAsState(
-        targetValue = if (showLeftLabel && visibleLeftLabel == "processing") 1f else 0f,
-        animationSpec = tween(durationMillis = 90),
-        label = "ProcessingTextAlpha"
-    )
-
-    val targetPrimaryButtonLabel = when {
-        uiState.isProcessing -> "stop"
-        uiState.isConfirming -> "confirm"
-        else -> "remove"
-    }
-    var visiblePrimaryButtonLabel by remember { mutableStateOf(targetPrimaryButtonLabel) }
-    var showPrimaryButtonLabel by remember { mutableStateOf(true) }
-    LaunchedEffect(targetPrimaryButtonLabel) {
-        if (targetPrimaryButtonLabel != visiblePrimaryButtonLabel) {
-            showPrimaryButtonLabel = false
-            delay(90)
-            visiblePrimaryButtonLabel = targetPrimaryButtonLabel
-            showPrimaryButtonLabel = true
-        } else {
-            showPrimaryButtonLabel = true
-        }
-    }
-    val removeMotionTextAlpha by animateFloatAsState(
-        targetValue = if (showPrimaryButtonLabel && visiblePrimaryButtonLabel == "remove") 1f else 0f,
-        animationSpec = tween(durationMillis = 90),
-        label = "RemoveMotionTextAlpha"
-    )
-    val confirmTextAlpha by animateFloatAsState(
-        targetValue = if (showPrimaryButtonLabel && visiblePrimaryButtonLabel == "confirm") 1f else 0f,
-        animationSpec = tween(durationMillis = 90),
-        label = "ConfirmTextAlpha"
-    )
-    val stopTextAlpha by animateFloatAsState(
-        targetValue = if (showPrimaryButtonLabel && visiblePrimaryButtonLabel == "stop") 1f else 0f,
-        animationSpec = tween(durationMillis = 90),
-        label = "StopTextAlpha"
-    )
 
     LaunchedEffect(displayPhotos) {
         val currentDisplayPhotoIds = displayPhotos.map { it.id }
@@ -548,27 +511,31 @@ fun BottomFloatingConsole(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
+                AnimatedContent(
+                    targetState = leftLabelMode,
+                    transitionSpec = {
+                        fadeIn(tween(durationMillis = 150)) togetherWith fadeOut(tween(durationMillis = 90))
+                    },
                     modifier = Modifier.padding(start = 16.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Text(
-                        text = stringResource(R.string.select_photos),
-                        modifier = Modifier.alpha(idleTextAlpha),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = stringResource(R.string.selected_count, uiState.selectedIds.size),
-                        modifier = Modifier.alpha(selectingTextAlpha),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = stringResource(R.string.progress_fraction, uiState.progress, uiState.totalToProcess),
-                        modifier = Modifier.alpha(processingTextAlpha),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Medium
-                    )
+                    contentAlignment = Alignment.CenterStart,
+                    label = "ConsoleLeftLabel"
+                ) { mode ->
+                    when (mode) {
+                        LeftLabelMode.Idle -> Text(
+                            text = stringResource(R.string.select_photos),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LeftLabelMode.Selecting -> Text(
+                            text = stringResource(R.string.selected_count, uiState.selectedIds.size),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium
+                        )
+                        LeftLabelMode.Processing -> Text(
+                            text = stringResource(R.string.progress_fraction, uiState.progress, uiState.totalToProcess),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.weight(1f))
@@ -585,8 +552,8 @@ fun BottomFloatingConsole(
                             Button(
                                 onClick = { onSetConfirming(false) },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = cancelButtonContainerColor,
-                                    contentColor = cancelButtonContentColor
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                    contentColor = MaterialTheme.colorScheme.onSecondary
                                 ),
                                 modifier = Modifier.fillMaxSize().alpha(cancelButtonAlpha),
                                 shape = ContinuousRoundedRectangle(25.dp),
@@ -594,7 +561,6 @@ fun BottomFloatingConsole(
                             ) {
                                 Text(
                                     text = stringResource(R.string.cancel),
-                                    modifier = Modifier.alpha(cancelTextAlpha),
                                     fontSize = 16.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Clip
@@ -631,28 +597,34 @@ fun BottomFloatingConsole(
                                 PaddingValues(horizontal = 32.dp, vertical = 12.dp)
                             }
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = primaryActionText,
-                                    modifier = Modifier.alpha(removeMotionTextAlpha),
-                                    fontSize = 16.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip
-                                )
-                                Text(
-                                    text = stringResource(R.string.confirm),
-                                    modifier = Modifier.alpha(confirmTextAlpha),
-                                    fontSize = 16.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip
-                                )
-                                Text(
-                                    text = stringResource(R.string.stop),
-                                    modifier = Modifier.alpha(stopTextAlpha),
-                                    fontSize = 16.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip
-                                )
+                            AnimatedContent(
+                                targetState = primaryLabelMode,
+                                transitionSpec = {
+                                    fadeIn(tween(durationMillis = 150)) togetherWith fadeOut(tween(durationMillis = 90))
+                                },
+                                contentAlignment = Alignment.Center,
+                                label = "PrimaryButtonLabel"
+                            ) { mode ->
+                                when (mode) {
+                                    PrimaryButtonLabelMode.Action -> Text(
+                                        text = primaryActionText,
+                                        fontSize = 16.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Clip
+                                    )
+                                    PrimaryButtonLabelMode.Confirm -> Text(
+                                        text = stringResource(R.string.confirm),
+                                        fontSize = 16.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Clip
+                                    )
+                                    PrimaryButtonLabelMode.Stop -> Text(
+                                        text = stringResource(R.string.stop),
+                                        fontSize = 16.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Clip
+                                    )
+                                }
                             }
                         }
                     }
