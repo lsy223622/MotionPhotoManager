@@ -92,6 +92,7 @@ import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoGrid
 import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoPreviewScreen
 import com.lsy223622.motionphotomanager.ui.screen.PREVIEW_FADE_IN_DURATION_MS
 import com.lsy223622.motionphotomanager.ui.screen.PREVIEW_FADE_OUT_DURATION_MS
+import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByTimestampDesc
 import com.lsy223622.motionphotomanager.ui.theme.MotionPhotoManagerTheme
 import android.graphics.Color as AndroidColor
 
@@ -169,6 +170,9 @@ class MainActivity : ComponentActivity() {
                     SharedTransitionLayout {
                         var lastPreviewPhoto by remember { mutableStateOf<MotionPhoto?>(null) }
                         val gridScrollState = rememberLazyListState()
+                        val orderedPhotos = remember(uiState.photos) {
+                            sortPhotosByTimestampDesc(uiState.photos)
+                        }
                         if (uiState.previewPhoto != null) {
                             lastPreviewPhoto = uiState.previewPhoto
                         }
@@ -219,7 +223,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             } else {
                                 MotionPhotoGrid(
-                                    photos = uiState.photos,
+                                    photos = orderedPhotos,
                                     selectedIds = uiState.selectedIds,
                                     activePreviewPhotoId = uiState.previewPhoto?.id,
                                     sharedCornerRadius = sharedCornerRadius,
@@ -268,7 +272,7 @@ class MainActivity : ComponentActivity() {
                         ) {
                             lastPreviewPhoto?.let { photo ->
                                 MotionPhotoPreviewScreen(
-                                    photos = uiState.photos,
+                                    photos = orderedPhotos,
                                     currentPhoto = photo,
                                     selectedIds = uiState.selectedIds,
                                     previewVideoPath = uiState.previewVideoPath,

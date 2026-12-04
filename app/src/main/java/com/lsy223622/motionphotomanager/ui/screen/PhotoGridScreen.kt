@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +73,27 @@ fun MotionPhotoGrid(
 ) {
     val dateFormat = stringResource(R.string.date_group_title_format)
     val groupedPhotos = remember(photos, dateFormat) { buildDateGroups(photos, dateFormat) }
+    val photoRowIndexMap = remember(groupedPhotos) { buildPhotoRowIndexMap(groupedPhotos) }
     val showThumbnailCheckboxes = selectedIds.isNotEmpty()
+
+    LaunchedEffect(activePreviewPhotoId, photoRowIndexMap) {
+        val previewId = activePreviewPhotoId ?: return@LaunchedEffect
+        val targetIndex = photoRowIndexMap[previewId] ?: return@LaunchedEffect
+        val layoutInfo = scrollState.layoutInfo
+        val viewportHeight = layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset
+        val headerClearance = (viewportHeight / 5).coerceIn(72, 180)
+        val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
+        val isComfortablyVisible = visibleItem != null &&
+            visibleItem.offset >= layoutInfo.viewportStartOffset + headerClearance / 2 &&
+            visibleItem.offset + visibleItem.size <= layoutInfo.viewportEndOffset
+
+        if (!isComfortablyVisible) {
+            scrollState.scrollToItem(
+                index = targetIndex,
+                scrollOffset = -headerClearance
+            )
+        }
+    }
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -292,6 +313,26 @@ private fun buildDateGroups(photos: List<MotionPhoto>, titleFormat: String): Lis
             photos = groupPhotos
         )
     }
+}
+
+private fun buildPhotoRowIndexMap(groups: List<DatePhotoGroup>): Map<Long, Int> {
+    val indexMap = HashMap<Long, Int>()
+    var itemIndex = 0
+    groups.forEach { group ->
+        itemIndex += 1 // stickyHeader
+        group.photos.chunked(4).forEach { rowPhotos ->
+            rowPhotos.forEach { photo ->
+                indexMap[photo.id] = itemIndex
+            }
+            itemIndex += 1
+        }
+        itemIndex += 1 // bottom spacer
+    }
+    return indexMap
+}
+
+internal fun sortPhotosByTimestampDesc(photos: List<MotionPhoto>): List<MotionPhoto> {
+    return photos.sortedByDescending { resolvePhotoTimestamp(it) }
 }
 
 private fun resolvePhotoTimestamp(photo: MotionPhoto): Long {
