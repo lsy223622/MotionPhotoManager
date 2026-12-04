@@ -4,12 +4,12 @@ import android.app.Activity
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -53,14 +53,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -74,11 +75,6 @@ import com.lsy223622.motionphotomanager.ui.components.CircularSelectionCheckbox
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal const val PREVIEW_FADE_IN_DURATION_MS = 140
-internal const val PREVIEW_SHARED_BOUNDS_DURATION_MS = 260
-internal const val PREVIEW_EXIT_BOUNDS_DURATION_MS = 220
-internal const val PREVIEW_FADE_OUT_DURATION_MS = PREVIEW_EXIT_BOUNDS_DURATION_MS
-
 @Composable
 @OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class)
 internal fun MotionPhotoPreviewScreen(
@@ -87,6 +83,7 @@ internal fun MotionPhotoPreviewScreen(
     selectedIds: Set<Long>,
     previewVideoPath: String?,
     isLoading: Boolean,
+    sharedCornerRadius: Dp,
     onDismiss: () -> Unit,
     onToggleSelection: (Long) -> Unit,
     onPhotoChanged: (MotionPhoto) -> Unit,
@@ -109,14 +106,41 @@ internal fun MotionPhotoPreviewScreen(
     }
     
     // 监听退出动画：当 AnimatedVisibility 开始退出动画时立即恢复状态栏颜色
-    val isExiting = animatedVisibilityScope.transition.targetState != androidx.compose.animation.EnterExitState.Visible
-    val useExitBoundsTransform = isExiting
+    val isExiting = animatedVisibilityScope.transition.targetState != EnterExitState.Visible
     LaunchedEffect(isExiting) {
         if (isExiting) {
             // 退出动画开始时立即恢复状态栏颜色
             insetsController.isAppearanceLightStatusBars = !darkTheme
             insetsController.isAppearanceLightNavigationBars = !darkTheme
         }
+    }
+
+    val scrimAlpha by animatedVisibilityScope.transition.animateFloat(
+        transitionSpec = {
+            val duration = if (targetState == EnterExitState.Visible) {
+                PREVIEW_FADE_IN_DURATION_MS
+            } else {
+                PREVIEW_FADE_OUT_DURATION_MS
+            }
+            tween(durationMillis = duration, easing = FastOutSlowInEasing)
+        },
+        label = "PreviewScrimAlpha"
+    ) { state ->
+        if (state == EnterExitState.Visible) 1f else 0f
+    }
+
+    val chromeAlpha by animatedVisibilityScope.transition.animateFloat(
+        transitionSpec = {
+            val duration = if (targetState == EnterExitState.Visible) {
+                PREVIEW_FADE_IN_DURATION_MS
+            } else {
+                PREVIEW_FADE_OUT_DURATION_MS
+            }
+            tween(durationMillis = duration, easing = FastOutSlowInEasing)
+        },
+        label = "PreviewChromeAlpha"
+    ) { state ->
+        if (state == EnterExitState.Visible) 1f else 0f
     }
 
     val initialIndex = photos.indexOfFirst { it.id == photo.id }.coerceAtLeast(0)
@@ -175,6 +199,12 @@ internal fun MotionPhotoPreviewScreen(
         modifier = Modifier
             .fillMaxSize()
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = scrimAlpha))
+        )
+
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
@@ -352,12 +382,10 @@ internal fun MotionPhotoPreviewScreen(
                     photo = pagePhoto,
                     photoAspectRatio = photoAspectRatio,
                     isActivePage = isActivePage,
-                    isSelected = isActivePage && isSelected,
-                    animateSelectionChrome = isActivePage && isSelected && isTransitionRunning && !isExiting,
+                    sharedCornerRadius = sharedCornerRadius,
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
                     visualModifier = visualModifier,
-                    useExitBoundsTransform = useExitBoundsTransform,
                     alpha = if (showStaticImage) 1f else 0f
                 )
 
@@ -378,77 +406,78 @@ internal fun MotionPhotoPreviewScreen(
             }
         }
 
-        if (!isExiting) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .graphicsLayer { alpha = chromeAlpha }
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = activePhoto.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${pagerState.currentPage + 1} / ${photos.size}",
+                        color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+
                 Row(
-                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = activePhoto.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${pagerState.currentPage + 1} / ${photos.size}",
-                            color = Color.White.copy(alpha = 0.75f),
-                            style = MaterialTheme.typography.labelSmall
+                    IconButton(
+                        onClick = {
+                            if (previewVideoPath != null && activePhoto.id == currentPhoto.id) {
+                                togglePlay = !togglePlay
+                            }
+                        },
+                        enabled = !isExiting,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (shouldPlay) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (shouldPlay) "Stop video" else "Play video",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 8.dp)
+                    IconButton(
+                        onClick = { isMuted = !isMuted },
+                        enabled = !isExiting,
+                        modifier = Modifier.size(38.dp)
                     ) {
-                        IconButton(
-                            onClick = {
-                                if (previewVideoPath != null && activePhoto.id == currentPhoto.id) {
-                                    togglePlay = !togglePlay
-                                }
-                            },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (shouldPlay) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (shouldPlay) "Stop video" else "Play video",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = if (isMuted) "Unmute video" else "Mute video",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
 
-                        IconButton(
-                            onClick = { isMuted = !isMuted },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = if (isMuted) "Unmute video" else "Mute video",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier.size(38.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularSelectionCheckbox(
-                                state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
-                                onClick = { onToggleSelection(activePhoto.id) }
-                            )
-                        }
+                    Box(
+                        modifier = Modifier.size(38.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularSelectionCheckbox(
+                            state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
+                            onClick = { if (!isExiting) onToggleSelection(activePhoto.id) }
+                        )
                     }
                 }
             }
@@ -462,12 +491,10 @@ private fun PreviewSharedImage(
     photo: MotionPhoto,
     photoAspectRatio: Float,
     isActivePage: Boolean,
-    isSelected: Boolean,
-    animateSelectionChrome: Boolean,
+    sharedCornerRadius: Dp,
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
     visualModifier: Modifier,
-    useExitBoundsTransform: Boolean,
     alpha: Float
 ) {
     val imgContext = LocalContext.current
@@ -478,22 +505,6 @@ private fun PreviewSharedImage(
             .placeholderMemoryCacheKey("photo_cache_${photo.id}")
             .build()
     }
-    val selectionChromeAlpha = remember(photo.id) { Animatable(0f) }
-
-    LaunchedEffect(photo.id, animateSelectionChrome) {
-        if (animateSelectionChrome) {
-            selectionChromeAlpha.snapTo(1f)
-            selectionChromeAlpha.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(
-                    durationMillis = PREVIEW_SHARED_BOUNDS_DURATION_MS,
-                    easing = FastOutLinearInEasing
-                )
-            )
-        } else {
-            selectionChromeAlpha.snapTo(0f)
-        }
-    }
 
     with(sharedTransitionScope) {
         Box(
@@ -502,59 +513,25 @@ private fun PreviewSharedImage(
                 .aspectRatio(photoAspectRatio)
                 .alpha(alpha)
         ) {
-            Box(
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = photo.name,
                 modifier = Modifier
-                .then(
-                    if (isActivePage) {
-                        Modifier.sharedElement(
-                            sharedContentState = rememberSharedContentState(key = "photo_${photo.id}"),
-                            animatedVisibilityScope = animatedVisibilityScope,
-                            boundsTransform = { _, _ ->
-                                if (useExitBoundsTransform) {
-                                    tween(
-                                        durationMillis = PREVIEW_EXIT_BOUNDS_DURATION_MS,
-                                        easing = FastOutLinearInEasing
-                                    )
-                                } else {
-                                    spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                }
-                            }
-                        )
-                    } else {
-                        Modifier
-                    }
-                )
-                .fillMaxSize()
-            ) {
-                AsyncImage(
-                    model = imageRequest,
-                    contentDescription = photo.name,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-
-                if (isActivePage && isSelected && selectionChromeAlpha.value > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(ContinuousRoundedRectangle(10.dp))
-                            .alpha(selectionChromeAlpha.value)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+                    .then(
+                        if (isActivePage) {
+                            Modifier.sharedElement(
+                                sharedContentState = rememberSharedContentState(key = "photo_${photo.id}"),
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                boundsTransform = PhotoSharedBoundsTransform,
+                                clipInOverlayDuringTransition = OverlayClip(ContinuousRoundedRectangle(sharedCornerRadius))
+                            )
+                        } else {
+                            Modifier
+                        }
                     )
-
-                    CircularSelectionCheckbox(
-                        state = CircleCheckState.Checked,
-                        onClick = {},
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .alpha(selectionChromeAlpha.value)
-                    )
-                }
-            }
+                    .fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
         }
     }
 }

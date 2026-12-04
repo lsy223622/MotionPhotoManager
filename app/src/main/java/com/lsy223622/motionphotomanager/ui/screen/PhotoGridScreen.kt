@@ -1,11 +1,8 @@
 package com.lsy223622.motionphotomanager.ui.screen
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -61,14 +58,14 @@ import java.util.Locale
 fun MotionPhotoGrid(
     photos: List<MotionPhoto>,
     selectedIds: Set<Long>,
-    previewingPhotoId: Long?,
+    activePreviewPhotoId: Long?,
+    sharedCornerRadius: Dp,
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     onToggleSelection: (Long) -> Unit,
     onToggleDaySelection: (Set<Long>) -> Unit,
     onPreviewPhoto: (MotionPhoto) -> Unit,
     sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
     scrollState: LazyListState,
     bottomContentPadding: Dp = 8.dp,
     modifier: Modifier = Modifier
@@ -125,11 +122,11 @@ fun MotionPhotoGrid(
                                 photo = photo,
                                 isSelected = selectedIds.contains(photo.id),
                                 showSelectionControls = showThumbnailCheckboxes,
-                                isPreviewing = previewingPhotoId == photo.id,
+                                isPreviewing = activePreviewPhotoId == photo.id,
+                                sharedCornerRadius = sharedCornerRadius,
                                 onPreviewPhoto = onPreviewPhoto,
                                 onToggleSelection = onToggleSelection,
                                 sharedTransitionScope = sharedTransitionScope,
-                                animatedVisibilityScope = animatedVisibilityScope,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -196,10 +193,10 @@ private fun PhotoGridItem(
     isSelected: Boolean,
     showSelectionControls: Boolean,
     isPreviewing: Boolean,
+    sharedCornerRadius: Dp,
     onPreviewPhoto: (MotionPhoto) -> Unit,
     onToggleSelection: (Long) -> Unit,
     sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -214,6 +211,7 @@ private fun PhotoGridItem(
     Box(
         modifier = modifier
             .aspectRatio(1f)
+            .clip(ContinuousRoundedRectangle(GridThumbnailCornerRadius))
             .combinedClickable(
                 onClick = { onPreviewPhoto(photo) },
                 onLongClick = {
@@ -224,55 +222,45 @@ private fun PhotoGridItem(
             )
     ) {
         with(sharedTransitionScope) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = null,
+                modifier = Modifier
+                    .sharedElementWithCallerManagedVisibility(
+                        sharedContentState = rememberSharedContentState(key = "photo_${photo.id}"),
+                        visible = !isPreviewing,
+                        boundsTransform = PhotoSharedBoundsTransform,
+                        clipInOverlayDuringTransition = OverlayClip(ContinuousRoundedRectangle(sharedCornerRadius))
+                    )
+                    .fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        }
+
+        AnimatedVisibility(
+            visible = isSelected,
+            enter = fadeIn(animationSpec = tween(durationMillis = 160)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 160))
+        ) {
             Box(
                 modifier = Modifier
-                    .sharedElement(
-                        sharedContentState = rememberSharedContentState(key = "photo_${photo.id}"),
-                        animatedVisibilityScope = animatedVisibilityScope,
-                        boundsTransform = { _, _ ->
-                            spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
-                        },
-                        clipInOverlayDuringTransition = OverlayClip(ContinuousRoundedRectangle(10.dp))
-                    )
-                    .clip(ContinuousRoundedRectangle(10.dp))
                     .fillMaxSize()
-            ) {
-                AsyncImage(
-                    model = imageRequest,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+            )
+        }
 
-                AnimatedVisibility(
-                    visible = isSelected && !isPreviewing,
-                    enter = fadeIn(animationSpec = tween(durationMillis = PREVIEW_EXIT_BOUNDS_DURATION_MS)),
-                    exit = fadeOut(animationSpec = tween(durationMillis = PREVIEW_SHARED_BOUNDS_DURATION_MS))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
-                    )
-                }
-
-                AnimatedVisibility(
-                    visible = showSelectionControls && !isPreviewing,
-                    enter = fadeIn(animationSpec = tween(durationMillis = PREVIEW_EXIT_BOUNDS_DURATION_MS)),
-                    exit = fadeOut(animationSpec = tween(durationMillis = PREVIEW_SHARED_BOUNDS_DURATION_MS)),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                ) {
-                    CircularSelectionCheckbox(
-                        state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
-                        onClick = { onToggleSelection(photo.id) }
-                    )
-                }
-            }
+        AnimatedVisibility(
+            visible = showSelectionControls,
+            enter = fadeIn(animationSpec = tween(durationMillis = 160)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 160)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(6.dp)
+        ) {
+            CircularSelectionCheckbox(
+                state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
+                onClick = { onToggleSelection(photo.id) }
+            )
         }
     }
 }

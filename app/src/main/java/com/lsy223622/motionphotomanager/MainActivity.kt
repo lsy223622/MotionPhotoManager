@@ -12,13 +12,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -77,7 +79,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -86,6 +87,7 @@ import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.ui.MotionPhotoViewModel
 import com.lsy223622.motionphotomanager.ui.components.BottomFloatingConsole
+import com.lsy223622.motionphotomanager.ui.screen.GridThumbnailCornerRadius
 import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoGrid
 import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoPreviewScreen
 import com.lsy223622.motionphotomanager.ui.screen.PREVIEW_FADE_IN_DURATION_MS
@@ -171,92 +173,73 @@ class MainActivity : ComponentActivity() {
                             lastPreviewPhoto = uiState.previewPhoto
                         }
 
-                        AnimatedVisibility(
-                            modifier = Modifier.zIndex(if (uiState.previewPhoto == null) 1f else 0f),
-                            visible = uiState.previewPhoto == null,
-                            enter = EnterTransition.None,
-                            exit = fadeOut(
-                                animationSpec = tween(
-                                    durationMillis = PREVIEW_FADE_OUT_DURATION_MS,
-                                    easing = FastOutLinearInEasing
+                        val previewTransition = updateTransition(
+                            targetState = uiState.previewPhoto != null,
+                            label = "PreviewTransition"
+                        )
+                        val sharedCornerRadius by previewTransition.animateDp(
+                            transitionSpec = {
+                                spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
                                 )
-                            )
-                        ) {
-                            Scaffold(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .then(if (uiState.isProcessing) Modifier.blur(10.dp) else Modifier),
-                                containerColor = Color.Transparent,
-                                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                                topBar = {
-                                    HomeTopBar(
-                                        photoCount = uiState.photos.size,
-                                        isInitialScanLoading = uiState.isLoading && uiState.photos.isEmpty(),
-                                        selectedMode = uiState.processingMode,
-                                        deleteOriginalAfterProcessing = uiState.deleteOriginalAfterProcessing,
-                                        onModeSelected = { viewModel.setProcessingMode(it) },
-                                        onDeleteOriginalChanged = {
-                                            viewModel.setDeleteOriginalAfterProcessing(it)
-                                        }
-                                    )
-                                }
-                            ) { innerPadding ->
-                                if (uiState.photos.isEmpty() && !uiState.isLoading) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(innerPadding),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(stringResource(R.string.no_motion_photos_found), color = Color.Gray)
-                                    }
-                                } else {
-                                     MotionPhotoGrid(
-                                         photos = uiState.photos,
-                                         selectedIds = uiState.selectedIds,
-                                         previewingPhotoId = uiState.previewPhoto?.id,
-                                         isRefreshing = uiState.isLoading && uiState.photos.isNotEmpty(),
-                                         onRefresh = { viewModel.loadPhotos() },
-                                         onToggleSelection = { viewModel.toggleSelection(it) },
-                                        onToggleDaySelection = { viewModel.toggleSelectionForIds(it) },
-                                        onPreviewPhoto = { viewModel.openPreview(it) },
-                                        sharedTransitionScope = this@SharedTransitionLayout,
-                                        animatedVisibilityScope = this@AnimatedVisibility,
-                                        scrollState = gridScrollState,
-                                        bottomContentPadding = PhotoGridBottomClearance,
-                                        modifier = Modifier.padding(innerPadding)
-                                    )
-                                }
-
-                                if (uiState.isLoading && uiState.photos.isEmpty()) {
-                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        CircularProgressIndicator()
-                                    }
-                                }
-                            }
+                            },
+                            label = "SharedPhotoCornerRadius"
+                        ) { isPreview ->
+                            if (isPreview) 0.dp else GridThumbnailCornerRadius
                         }
 
-                        AnimatedVisibility(
-                            modifier = Modifier.zIndex(1.5f),
-                            visible = uiState.previewPhoto != null,
-                            enter = fadeIn(
-                                animationSpec = tween(
-                                    durationMillis = PREVIEW_FADE_IN_DURATION_MS,
-                                    easing = FastOutSlowInEasing
+                        Scaffold(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(if (uiState.isProcessing) Modifier.blur(10.dp) else Modifier),
+                            containerColor = Color.Transparent,
+                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                            topBar = {
+                                HomeTopBar(
+                                    photoCount = uiState.photos.size,
+                                    isInitialScanLoading = uiState.isLoading && uiState.photos.isEmpty(),
+                                    selectedMode = uiState.processingMode,
+                                    deleteOriginalAfterProcessing = uiState.deleteOriginalAfterProcessing,
+                                    onModeSelected = { viewModel.setProcessingMode(it) },
+                                    onDeleteOriginalChanged = {
+                                        viewModel.setDeleteOriginalAfterProcessing(it)
+                                    }
                                 )
-                            ),
-                            exit = fadeOut(
-                                animationSpec = tween(
-                                    durationMillis = PREVIEW_FADE_OUT_DURATION_MS,
-                                    easing = FastOutLinearInEasing
+                            }
+                        ) { innerPadding ->
+                            if (uiState.photos.isEmpty() && !uiState.isLoading) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(innerPadding),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(stringResource(R.string.no_motion_photos_found), color = Color.Gray)
+                                }
+                            } else {
+                                MotionPhotoGrid(
+                                    photos = uiState.photos,
+                                    selectedIds = uiState.selectedIds,
+                                    activePreviewPhotoId = uiState.previewPhoto?.id,
+                                    sharedCornerRadius = sharedCornerRadius,
+                                    isRefreshing = uiState.isLoading && uiState.photos.isNotEmpty(),
+                                    onRefresh = { viewModel.loadPhotos() },
+                                    onToggleSelection = { viewModel.toggleSelection(it) },
+                                    onToggleDaySelection = { viewModel.toggleSelectionForIds(it) },
+                                    onPreviewPhoto = { viewModel.openPreview(it) },
+                                    sharedTransitionScope = this@SharedTransitionLayout,
+                                    scrollState = gridScrollState,
+                                    bottomContentPadding = PhotoGridBottomClearance,
+                                    modifier = Modifier.padding(innerPadding)
                                 )
-                            )
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black)
-                            )
+                            }
+
+                            if (uiState.isLoading && uiState.photos.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                            }
                         }
 
                         if (uiState.isProcessing) {
@@ -268,9 +251,8 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        AnimatedVisibility(
-                            modifier = Modifier.zIndex(if (uiState.previewPhoto != null) 2f else -1f),
-                            visible = uiState.previewPhoto != null,
+                        previewTransition.AnimatedVisibility(
+                            visible = { it },
                             enter = fadeIn(
                                 animationSpec = tween(
                                     durationMillis = PREVIEW_FADE_IN_DURATION_MS,
@@ -280,7 +262,7 @@ class MainActivity : ComponentActivity() {
                             exit = fadeOut(
                                 animationSpec = tween(
                                     durationMillis = PREVIEW_FADE_OUT_DURATION_MS,
-                                    easing = FastOutLinearInEasing
+                                    easing = FastOutSlowInEasing
                                 )
                             )
                         ) {
@@ -291,6 +273,7 @@ class MainActivity : ComponentActivity() {
                                     selectedIds = uiState.selectedIds,
                                     previewVideoPath = uiState.previewVideoPath,
                                     isLoading = uiState.isPreviewLoading,
+                                    sharedCornerRadius = sharedCornerRadius,
                                     onDismiss = { viewModel.closePreview() },
                                     onToggleSelection = { viewModel.toggleSelection(it) },
                                     onPhotoChanged = { viewModel.openPreview(it) },
