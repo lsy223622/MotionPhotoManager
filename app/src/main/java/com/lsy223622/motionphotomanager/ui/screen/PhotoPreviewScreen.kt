@@ -1,7 +1,8 @@
 package com.lsy223622.motionphotomanager.ui.screen
 
 import android.app.Activity
-import android.widget.VideoView
+import android.media.MediaPlayer
+import android.view.Surface
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterExitState
@@ -13,6 +14,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.AndroidEmbeddedExternalSurface
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -55,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -69,7 +72,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -157,8 +159,8 @@ internal fun MotionPhotoPreviewScreen(
     var pressPlay by remember(currentPhoto.id) { mutableStateOf(false) }
     var isMuted by remember(currentPhoto.id) { mutableStateOf(true) }
     var isPlayerReady by remember(currentPhoto.id) { mutableStateOf(false) }
-    var mediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var activeSurface by remember(currentPhoto.id) { mutableStateOf<Surface?>(null) }
     val shouldPlay = togglePlay || pressPlay
 
     // 监听过渡动画状态
@@ -207,11 +209,68 @@ internal fun MotionPhotoPreviewScreen(
         }
     }
 
-    DisposableEffect(photo.id) {
-        onDispose {
+    val canShowVideo = shouldPlay && isPlayerReady && !isExiting && !isDraggingToDismiss && !isTransitionRunning
+
+    DisposableEffect(photo.id, previewVideoPath, activeSurface) {
+        val surface = activeSurface
+        val videoPath = previewVideoPath
+        if (surface == null || videoPath == null) {
+            isPlayerReady = false
             mediaPlayerRef = null
-            videoViewRef?.stopPlayback()
-            videoViewRef = null
+            return@DisposableEffect onDispose {}
+        }
+
+        val player = MediaPlayer()
+        mediaPlayerRef = player
+        isPlayerReady = false
+
+        runCatching {
+            player.setDataSource(videoPath)
+            player.setSurface(surface)
+            player.isLooping = true
+            player.setOnPreparedListener { preparedPlayer ->
+                isPlayerReady = true
+                val volume = if (isMuted) 0f else 1f
+                runCatching { preparedPlayer.setVolume(volume, volume) }
+                if (canShowVideo) {
+                    runCatching { preparedPlayer.start() }
+                }
+            }
+            player.prepareAsync()
+        }.onFailure {
+            isPlayerReady = false
+            runCatching { player.release() }
+            if (mediaPlayerRef === player) {
+                mediaPlayerRef = null
+            }
+        }
+
+        onDispose {
+            isPlayerReady = false
+            if (mediaPlayerRef === player) {
+                mediaPlayerRef = null
+            }
+            runCatching {
+                if (player.isPlaying) player.stop()
+            }
+            runCatching { player.reset() }
+            runCatching { player.release() }
+        }
+    }
+
+    LaunchedEffect(canShowVideo) {
+        val player = mediaPlayerRef ?: return@LaunchedEffect
+        if (canShowVideo) {
+            if (!player.isPlaying) {
+                runCatching { player.start() }
+            }
+        } else {
+            if (player.isPlaying) {
+                runCatching {
+                    player.pause()
+                    player.seekTo(0)
+                }
+            }
         }
     }
 
@@ -416,53 +475,27 @@ internal fun MotionPhotoPreviewScreen(
                 ) {
                     // 视频层
                     if (isActivePage && previewVideoPath != null) {
-                        AndroidView(
+                        AndroidEmbeddedExternalSurface(
                             modifier = Modifier
                                 .then(visualModifier)
                                 .aspectRatio(photoAspectRatio)
-                                .alpha(if (shouldPlay && isPlayerReady) 1f else 0f),
-                            factory = { ctx ->
-                                VideoView(ctx).apply {
-                                    videoViewRef = this
-                                    isClickable = false
-                                    isLongClickable = false
-                                    isFocusable = false
-                                    setOnTouchListener { _, _ -> false }
-
-                                    setVideoPath(previewVideoPath)
-                                    setOnPreparedListener { player ->
-                                        isPlayerReady = true
-                                        mediaPlayerRef = player
-                                        player.isLooping = true
-                                        val volume = if (isMuted) 0f else 1f
-                                        runCatching { player.setVolume(volume, volume) }
-                                        if (shouldPlay) runCatching { start() }
-                                    }
-                                }
-                            },
-                            update = { view ->
-                                videoViewRef = view
-                                if (view.tag != previewVideoPath) {
-                                    view.tag = previewVideoPath
-                                    isPlayerReady = false
-                                    mediaPlayerRef = null
-                                    view.setVideoPath(previewVideoPath)
-                                }
-                                if (shouldPlay && !view.isPlaying && isPlayerReady) {
-                                    runCatching { view.start() }
-                                }
-                                if (!shouldPlay && view.isPlaying) {
-                                    runCatching {
-                                        view.pause()
-                                        view.seekTo(0)
+                                .clip(ContinuousRoundedRectangle(sharedCornerRadius))
+                                .alpha(if (canShowVideo) 1f else 0f),
+                            isOpaque = false
+                        ) {
+                            onSurface { surface, _, _ ->
+                                activeSurface = surface
+                                surface.onDestroyed {
+                                    if (activeSurface === surface) {
+                                        activeSurface = null
                                     }
                                 }
                             }
-                        )
+                        }
                     }
 
                     // 静态图片层
-                    val showStaticImage = !shouldPlay || !isPlayerReady
+                    val showStaticImage = !isActivePage || !canShowVideo
                     PreviewSharedImage(
                         photo = pagePhoto,
                         photoAspectRatio = photoAspectRatio,
