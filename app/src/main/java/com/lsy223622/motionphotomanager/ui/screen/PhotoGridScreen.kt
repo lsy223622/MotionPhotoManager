@@ -98,7 +98,9 @@ internal fun MotionPhotoGrid(
     PullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = onRefresh,
-        modifier = modifier.fillMaxSize()
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { boundsRegistry.updateGridViewport(it) }
     ) {
         LazyColumn(
             state = scrollState,

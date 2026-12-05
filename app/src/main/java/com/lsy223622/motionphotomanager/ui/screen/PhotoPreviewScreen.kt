@@ -57,8 +57,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -954,6 +956,9 @@ internal fun ClosingPhotoOverlay(
     var lastValidDestRect by remember(flight.id) {
         mutableStateOf(boundsRegistry.getBounds(flight.photo.id))
     }
+    var clippedBelowTopBar by remember(flight.id) {
+        mutableStateOf(boundsRegistry.gridTopY > 0f && flight.startRect.top >= boundsRegistry.gridTopY)
+    }
 
     LaunchedEffect(flight.id) {
         progress.snapTo(0f)
@@ -989,56 +994,75 @@ internal fun ClosingPhotoOverlay(
                 .build()
         }
 
-        AsyncImage(
-            model = imageRequest,
-            contentDescription = flight.photo.name,
-            contentScale = ContentScale.Crop,
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .layout { measurable, constraints ->
-                    val t = progress.value.coerceIn(0f, 1f)
-                    val liveDest = boundsRegistry.getBounds(flight.photo.id)
-                    if (liveDest != null) {
-                        lastValidDestRect = liveDest
-                    }
-                    val dest = liveDest ?: lastValidDestRect
-                    val rect = if (dest != null) {
-                        lerpRect(flight.startRect, dest, t)
+                .drawWithContent {
+                    val clipTop = boundsRegistry.gridTopY
+                    if (clippedBelowTopBar && clipTop > 0f) {
+                        clipRect(top = clipTop) {
+                            this@drawWithContent.drawContent()
+                        }
                     } else {
-                        flight.startRect
+                        drawContent()
                     }
-                    val cornerDp = lerpFloat(flight.startCornerDp, GridThumbnailCornerRadius.value, t)
-                    val scrimAlpha = (flight.startScrimAlpha * (1f - t)).coerceIn(0f, 1f)
+                }
+        ) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = flight.photo.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layout { measurable, constraints ->
+                        val t = progress.value.coerceIn(0f, 1f)
+                        val liveDest = boundsRegistry.getBounds(flight.photo.id)
+                        if (liveDest != null) {
+                            lastValidDestRect = liveDest
+                        }
+                        val dest = liveDest ?: lastValidDestRect
+                        val rect = if (dest != null) {
+                            lerpRect(flight.startRect, dest, t)
+                        } else {
+                            flight.startRect
+                        }
+                        val gridTopY = boundsRegistry.gridTopY
+                        if (!clippedBelowTopBar && gridTopY > 0f && rect.top >= gridTopY) {
+                            clippedBelowTopBar = true
+                        }
+                        val cornerDp = lerpFloat(flight.startCornerDp, GridThumbnailCornerRadius.value, t)
+                        val scrimAlpha = (flight.startScrimAlpha * (1f - t)).coerceIn(0f, 1f)
 
-                    flight.liveState.currentRect = rect
-                    flight.liveState.currentCornerDp = cornerDp
-                    flight.liveState.currentScrimAlpha = scrimAlpha
+                        flight.liveState.currentRect = rect
+                        flight.liveState.currentCornerDp = cornerDp
+                        flight.liveState.currentScrimAlpha = scrimAlpha
 
-                    val targetWidth = rect.width.roundToInt().coerceAtLeast(1)
-                    val targetHeight = rect.height.roundToInt().coerceAtLeast(1)
-                    val placeable = measurable.measure(Constraints.fixed(targetWidth, targetHeight))
+                        val targetWidth = rect.width.roundToInt().coerceAtLeast(1)
+                        val targetHeight = rect.height.roundToInt().coerceAtLeast(1)
+                        val placeable = measurable.measure(Constraints.fixed(targetWidth, targetHeight))
 
-                    layout(constraints.maxWidth, constraints.maxHeight) {
-                        placeable.placeWithLayer(
-                            x = rect.left.roundToInt(),
-                            y = rect.top.roundToInt()
-                        ) {
-                            if (liveDest == null) {
-                                alpha = (1f - t).coerceIn(0f, 1f)
-                                if (dest == null) {
-                                    val fallbackScale = lerpFloat(1f, 0.85f, t)
-                                    scaleX = fallbackScale
-                                    scaleY = fallbackScale
+                        layout(constraints.maxWidth, constraints.maxHeight) {
+                            placeable.placeWithLayer(
+                                x = rect.left.roundToInt(),
+                                y = rect.top.roundToInt()
+                            ) {
+                                if (liveDest == null) {
+                                    alpha = (1f - t).coerceIn(0f, 1f)
+                                    if (dest == null) {
+                                        val fallbackScale = lerpFloat(1f, 0.85f, t)
+                                        scaleX = fallbackScale
+                                        scaleY = fallbackScale
+                                    }
                                 }
-                            }
-                            if (cornerDp > 0.1f) {
-                                shape = ContinuousRoundedRectangle(cornerDp.dp)
-                                clip = true
+                                if (cornerDp > 0.1f) {
+                                    shape = ContinuousRoundedRectangle(cornerDp.dp)
+                                    clip = true
+                                }
                             }
                         }
                     }
-                }
-        )
+            )
+        }
 
         if (flight.startChromeAlpha > 0.01f) {
             PreviewTopBar(

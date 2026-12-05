@@ -47,12 +47,20 @@ internal class PhotoBoundsRegistry {
     private var rootOrigin: Offset = Offset.Zero
     var rootSize: IntSize = IntSize.Zero
         private set
+    var gridTopY: Float = 0f
+        private set
     private val boundsByPhotoId = HashMap<Long, Rect>()
 
     fun updateRootCoordinates(coords: LayoutCoordinates) {
         if (coords.isAttached) {
             rootOrigin = coords.positionInRoot()
             rootSize = coords.size
+        }
+    }
+
+    fun updateGridViewport(coords: LayoutCoordinates) {
+        if (coords.isAttached) {
+            gridTopY = (coords.positionInRoot().y - rootOrigin.y).coerceAtLeast(0f)
         }
     }
 
