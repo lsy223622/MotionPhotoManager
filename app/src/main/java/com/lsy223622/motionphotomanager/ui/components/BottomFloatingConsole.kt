@@ -213,17 +213,16 @@ fun BottomFloatingConsole(
     val baseConsoleHeight by animateDpAsState(
         targetValue = when {
             isInPreview && showExpandedConsole -> 68.dp + navBarBottom
-            isInPreview -> 0.dp
             consoleMode == ConsoleMode.Idle -> collapsedConsoleHeight
             else -> 140.dp
         },
         animationSpec = morphSpringDp,
         label = "ConsoleHeight"
     )
-    val resolvedConsoleHeight = if (isInPreview) {
-        baseConsoleHeight + detailsExtraHeight * effectiveDetailsProgress
-    } else {
-        baseConsoleHeight
+    val resolvedConsoleHeight = when {
+        isInPreview && !showExpandedConsole && isDetailsVisible -> detailsExtraHeight * effectiveDetailsProgress
+        isInPreview -> baseConsoleHeight + detailsExtraHeight * effectiveDetailsProgress
+        else -> baseConsoleHeight
     }
     val consoleTranslationY by animateDpAsState(
         targetValue = if (isHiddenInPreview) 140.dp else 0.dp,
