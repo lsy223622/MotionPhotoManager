@@ -39,6 +39,7 @@ internal data class ClosingPhotoFlight(
     val totalCount: Int,
     val isSelected: Boolean,
     val isMuted: Boolean,
+    val showSelectionControls: Boolean = false,
     val liveState: FlightLiveState = FlightLiveState(startRect, startCornerDp, startScrimAlpha)
 )
 

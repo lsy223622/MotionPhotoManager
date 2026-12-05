@@ -341,9 +341,10 @@ private fun PhotoGridItem(
         )
 
         AnimatedVisibility(
-            visible = isSelected && !isPreviewing,
+            visible = isSelected,
             enter = fadeIn(animationSpec = tween(durationMillis = 160)),
-            exit = fadeOut(animationSpec = tween(durationMillis = 160))
+            exit = fadeOut(animationSpec = tween(durationMillis = 160)),
+            modifier = Modifier.graphicsLayer { alpha = if (isPreviewing) 0f else 1f }
         ) {
             Box(
                 modifier = Modifier
@@ -353,12 +354,13 @@ private fun PhotoGridItem(
         }
 
         AnimatedVisibility(
-            visible = showSelectionControls && !isPreviewing,
+            visible = showSelectionControls,
             enter = fadeIn(animationSpec = tween(durationMillis = 160)),
             exit = fadeOut(animationSpec = tween(durationMillis = 160)),
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(6.dp)
+                .graphicsLayer { alpha = if (isPreviewing) 0f else 1f }
         ) {
             CircularSelectionCheckbox(
                 state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,

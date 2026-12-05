@@ -356,7 +356,8 @@ internal fun MotionPhotoPreviewScreen(
             pageNumber = pagerState.currentPage + 1,
             totalCount = photos.size,
             isSelected = selectedIds.contains(targetPhoto.id),
-            isMuted = isMuted
+            isMuted = isMuted,
+            showSelectionControls = selectedIds.isNotEmpty()
         )
         onStartClosing(flight)
     }
@@ -1033,6 +1034,9 @@ internal fun MotionPhotoPreviewScreen(
                 topChromeClipYProvider = { boundsRegistry.topChromeClipY },
                 topChromeClipEnabledProvider = { openingClippedBelowTopChrome },
                 topChromeSliceAlphaProvider = { currentScrimAlpha() },
+                isSelected = selectedIds.contains(heroPhoto.id),
+                showSelectionControls = selectedIds.isNotEmpty(),
+                selectionOverlayAlphaProvider = { computeSelectionOverlayAlpha(currentScrimAlpha()) },
                 onRectUpdated = { rect ->
                     val clipY = boundsRegistry.topChromeClipY
                     if (openingClippedBelowTopChrome && clipY > 0f && rect.top >= clipY) {
@@ -1219,6 +1223,9 @@ internal fun ClosingPhotoOverlay(
     var lastValidDestRect by remember(flight.id) {
         mutableStateOf(boundsRegistry.getBounds(flight.photo.id))
     }
+    var hasLiveDest by remember(flight.id) {
+        mutableStateOf(boundsRegistry.getBounds(flight.photo.id) != null)
+    }
     var clippedBelowTopChrome by remember(flight.id) {
         val initialClipY = boundsRegistry.topChromeClipY
         mutableStateOf(initialClipY > 0f && flight.startRect.top >= initialClipY)
@@ -1263,6 +1270,14 @@ internal fun ClosingPhotoOverlay(
                 .build()
         }
 
+        val tintColor = MaterialTheme.colorScheme.primary
+        val closingOverlayAlphaProvider = {
+            if (!hasLiveDest) {
+                0f
+            } else {
+                computeSelectionOverlayAlpha((flight.startScrimAlpha * (1f - progress.value)).coerceIn(0f, 1f))
+            }
+        }
         TopChromeClippedLayer(
             clipTopProvider = { boundsRegistry.topChromeClipY },
             enabledProvider = { clippedBelowTopChrome || destPartiallyCoveredByTopChrome },
@@ -1274,15 +1289,13 @@ internal fun ClosingPhotoOverlay(
                 }
             }
         ) {
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = flight.photo.name,
-                contentScale = ContentScale.Crop,
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .layout { measurable, constraints ->
                         val t = progress.value.coerceIn(0f, 1f)
                         val liveDest = boundsRegistry.getBounds(flight.photo.id)
+                        hasLiveDest = liveDest != null
                         if (liveDest != null) {
                             lastValidDestRect = liveDest
                         }
@@ -1335,7 +1348,39 @@ internal fun ClosingPhotoOverlay(
                             }
                         }
                     }
-            )
+            ) {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = flight.photo.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (flight.isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawBehind {
+                                val overlayAlpha = closingOverlayAlphaProvider()
+                                if (overlayAlpha > 0.004f) {
+                                    drawRect(tintColor.copy(alpha = 0.28f * overlayAlpha))
+                                }
+                            }
+                    )
+                }
+                if (flight.showSelectionControls) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .graphicsLayer { alpha = closingOverlayAlphaProvider() }
+                    ) {
+                        CircularSelectionCheckbox(
+                            state = if (flight.isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
+                            onClick = null
+                        )
+                    }
+                }
+            }
         }
 
         if (flight.startChromeAlpha > 0.01f) {
@@ -1714,9 +1759,13 @@ private fun FlyingHeroPhoto(
     topChromeClipYProvider: () -> Float = { 0f },
     topChromeClipEnabledProvider: () -> Boolean = { false },
     topChromeSliceAlphaProvider: () -> Float = { 1f },
+    isSelected: Boolean = false,
+    showSelectionControls: Boolean = false,
+    selectionOverlayAlphaProvider: () -> Float = { 0f },
     onRectUpdated: (Rect) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val tintColor = MaterialTheme.colorScheme.primary
     val requestRect = endRect ?: startRect
     val requestWidth = requestRect?.width?.roundToInt()?.coerceAtLeast(1)
     val requestHeight = requestRect?.height?.roundToInt()?.coerceAtLeast(1)
@@ -1739,10 +1788,7 @@ private fun FlyingHeroPhoto(
         enabledProvider = topChromeClipEnabledProvider,
         topSliceAlphaProvider = topChromeSliceAlphaProvider
     ) {
-        AsyncImage(
-            model = imageRequest,
-            contentDescription = photo.name,
-            contentScale = ContentScale.Crop,
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .layout { measurable, constraints ->
@@ -1778,8 +1824,44 @@ private fun FlyingHeroPhoto(
                         }
                     }
                 }
-        )
+        ) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = photo.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val overlayAlpha = selectionOverlayAlphaProvider()
+                            if (overlayAlpha > 0.004f) {
+                                drawRect(tintColor.copy(alpha = 0.28f * overlayAlpha))
+                            }
+                        }
+                )
+            }
+            if (showSelectionControls) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .graphicsLayer { alpha = selectionOverlayAlphaProvider() }
+                ) {
+                    CircularSelectionCheckbox(
+                        state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
+                        onClick = null
+                    )
+                }
+            }
+        }
     }
+}
+
+private fun computeSelectionOverlayAlpha(scrimAlpha: Float): Float {
+    return (((1f - scrimAlpha) - 0.65f) / 0.35f).coerceIn(0f, 1f)
 }
 
 private fun computeZoomBounds(
