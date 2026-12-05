@@ -3,17 +3,17 @@ package com.lsy223622.motionphotomanager.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColor
-import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -42,8 +42,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,12 +54,15 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -69,11 +72,6 @@ import com.lsy223622.motionphotomanager.R
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.ui.UiState
-
-private data class AnimatedThumbnailItem(
-    val photo: MotionPhoto,
-    val visibilityState: MutableTransitionState<Boolean>
-)
 
 private enum class ConsoleMode {
     Idle,
@@ -124,11 +122,16 @@ fun BottomFloatingConsole(
         label = "BottomConsoleTransition"
     )
     val consoleHeight by consoleTransition.animateDp(
+        transitionSpec = {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        },
         label = "ConsoleHeight"
     ) { mode ->
         if (mode == ConsoleMode.Idle) collapsedConsoleHeight else 140.dp
     }
-    val animatedThumbnailItems = remember { mutableStateListOf<AnimatedThumbnailItem>() }
     val thumbnailListState = rememberLazyListState()
     var previousDisplayPhotoIds by remember { mutableStateOf<List<Long>>(emptyList()) }
 
@@ -139,6 +142,10 @@ fun BottomFloatingConsole(
         } else {
             uiState.photos.filter { it.id in uiState.selectedIds }
         }
+    }
+    var renderedDisplayPhotos by remember { mutableStateOf(displayPhotos) }
+    if (displayPhotos.isNotEmpty()) {
+        renderedDisplayPhotos = displayPhotos
     }
     val highlightedPhotoId = if (uiState.isProcessing) uiState.currentProcessingPhotoId else null
     val selectionPhotoBytes = displayPhotos.sumOf { calculatePhotoBytes(it) }
@@ -205,13 +212,23 @@ fun BottomFloatingConsole(
         }
     }
     val cancelButtonWidth by consoleTransition.animateDp(
-        transitionSpec = { tween(durationMillis = 220) },
+        transitionSpec = {
+            spring<Dp>(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        },
         label = "CancelButtonWidth"
     ) { mode ->
         if (mode == ConsoleMode.Confirming) cancelActionButtonWidth else 0.dp
     }
     val confirmButtonWidth by consoleTransition.animateDp(
-        transitionSpec = { tween(durationMillis = 220) },
+        transitionSpec = {
+            spring<Dp>(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        },
         label = "ConfirmButtonWidth"
     ) { mode ->
         when (mode) {
@@ -220,7 +237,12 @@ fun BottomFloatingConsole(
         }
     }
     val actionButtonsGap by consoleTransition.animateDp(
-        transitionSpec = { tween(durationMillis = 220) },
+        transitionSpec = {
+            spring<Dp>(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        },
         label = "ActionButtonsGap"
     ) { mode ->
         if (mode == ConsoleMode.Confirming) 8.dp else 0.dp
@@ -247,37 +269,10 @@ fun BottomFloatingConsole(
         val currentDisplayPhotoIds = displayPhotos.map { it.id }
         val addedPhotoId = currentDisplayPhotoIds.firstOrNull { it !in previousDisplayPhotoIds }
         val scrollTargetIndex = if (addedPhotoId != null) currentDisplayPhotoIds.indexOf(addedPhotoId) else -1
-        val displayPhotoIds = currentDisplayPhotoIds.toSet()
-        val displayOrder = displayPhotos.mapIndexed { index, photo -> photo.id to index }.toMap()
-
-        displayPhotos.forEach { photo ->
-            val existingIndex = animatedThumbnailItems.indexOfFirst { it.photo.id == photo.id }
-            if (existingIndex >= 0) {
-                animatedThumbnailItems[existingIndex] = animatedThumbnailItems[existingIndex].copy(photo = photo)
-                animatedThumbnailItems[existingIndex].visibilityState.targetState = true
-            } else {
-                animatedThumbnailItems += AnimatedThumbnailItem(
-                    photo = photo,
-                    visibilityState = MutableTransitionState(false).apply { targetState = true }
-                )
-            }
-        }
-
-        animatedThumbnailItems.forEach { item ->
-            if (item.photo.id !in displayPhotoIds) {
-                item.visibilityState.targetState = false
-            }
-        }
-
-        val currentOrder = animatedThumbnailItems.mapIndexed { index, item -> item.photo.id to index }.toMap()
-        animatedThumbnailItems.sortBy { item ->
-            displayOrder[item.photo.id] ?: (currentOrder[item.photo.id] ?: Int.MAX_VALUE)
-        }
-
         previousDisplayPhotoIds = currentDisplayPhotoIds
 
-        if (scrollTargetIndex >= 0 && animatedThumbnailItems.isNotEmpty()) {
-            val targetIndex = scrollTargetIndex.coerceAtMost(animatedThumbnailItems.lastIndex)
+        if (scrollTargetIndex >= 0 && displayPhotos.isNotEmpty()) {
+            val targetIndex = scrollTargetIndex.coerceAtMost(displayPhotos.lastIndex)
             withFrameNanos { }
             val layoutInfo = thumbnailListState.layoutInfo
             val targetItemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
@@ -303,23 +298,47 @@ fun BottomFloatingConsole(
                 visible = showExpandedConsole,
                 enter = slideInVertically(
                     initialOffsetY = { it / 2 },
-                    animationSpec = tween(durationMillis = 220)
-                ) + fadeIn(animationSpec = tween(durationMillis = 220)),
+                    animationSpec = spring<IntOffset>(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + fadeIn(animationSpec = tween(durationMillis = 180)),
                 exit = slideOutVertically(
                     targetOffsetY = { it / 2 },
-                    animationSpec = tween(durationMillis = 180)
-                ) + fadeOut(animationSpec = tween(durationMillis = 180)),
+                    animationSpec = spring<IntOffset>(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + fadeOut(animationSpec = tween(durationMillis = 160)),
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
-                val thumbnailLayoutInfo = thumbnailListState.layoutInfo
-                val visibleThumbnailItems = thumbnailLayoutInfo.visibleItemsInfo
-                val hasLeftOverflow = visibleThumbnailItems.firstOrNull()?.let { item ->
-                    item.index > 0 || item.offset < thumbnailLayoutInfo.viewportStartOffset
-                } == true
-                val hasRightOverflow = visibleThumbnailItems.lastOrNull()?.let { item ->
-                    item.index < animatedThumbnailItems.lastIndex ||
-                        item.offset + item.size > thumbnailLayoutInfo.viewportEndOffset
-                } == true
+                val hasLeftOverflow by remember(renderedDisplayPhotos) {
+                    derivedStateOf {
+                        val info = thumbnailListState.layoutInfo
+                        info.visibleItemsInfo.firstOrNull()?.let { item ->
+                            item.index > 0 || item.offset < info.viewportStartOffset
+                        } == true
+                    }
+                }
+                val hasRightOverflow by remember(renderedDisplayPhotos) {
+                    derivedStateOf {
+                        val info = thumbnailListState.layoutInfo
+                        info.visibleItemsInfo.lastOrNull()?.let { item ->
+                            item.index < renderedDisplayPhotos.lastIndex ||
+                                item.offset + item.size > info.viewportEndOffset
+                        } == true
+                    }
+                }
+                val leftOverflowAlpha by animateFloatAsState(
+                    targetValue = if (hasLeftOverflow) 1f else 0f,
+                    animationSpec = tween(durationMillis = 160),
+                    label = "LeftOverflowAlpha"
+                )
+                val rightOverflowAlpha by animateFloatAsState(
+                    targetValue = if (hasRightOverflow) 1f else 0f,
+                    animationSpec = tween(durationMillis = 160),
+                    label = "RightOverflowAlpha"
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 24.dp, top = 14.dp, end = 24.dp, bottom = 8.dp),
@@ -335,7 +354,7 @@ fun BottomFloatingConsole(
                                 Text(
                                     text = summaryLine1Text,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis
@@ -343,7 +362,7 @@ fun BottomFloatingConsole(
                                 Text(
                                     text = summaryLine2Text,
                                     color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     softWrap = false,
@@ -364,108 +383,102 @@ fun BottomFloatingConsole(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     contentPadding = PaddingValues(end = 16.dp)
                                 ) {
-                                    items(animatedThumbnailItems, key = { it.photo.id }) { item ->
-                                        LaunchedEffect(item.visibilityState.isIdle, item.visibilityState.currentState) {
-                                            if (item.visibilityState.isIdle && !item.visibilityState.currentState) {
-                                                animatedThumbnailItems.removeAll { it.photo.id == item.photo.id }
-                                            }
-                                        }
-                                        val imageRequest = remember(item.photo.uri, item.photo.id) {
+                                    items(renderedDisplayPhotos, key = { it.id }) { photo ->
+                                        val imageRequest = remember(photo.uri, photo.id) {
                                             ImageRequest.Builder(context)
-                                                .data(item.photo.uri)
-                                                .memoryCacheKey("photo_cache_${item.photo.id}")
-                                                .placeholderMemoryCacheKey("photo_cache_${item.photo.id}")
+                                                .data(photo.uri)
+                                                .memoryCacheKey("photo_cache_${photo.id}")
+                                                .placeholderMemoryCacheKey("photo_cache_${photo.id}")
+                                                .crossfade(false)
                                                 .build()
                                         }
                                         val shape = ContinuousRoundedRectangle(8.dp)
-                                        val isHighlighted = item.photo.id == highlightedPhotoId
-                                        androidx.compose.animation.AnimatedVisibility(
-                                            visibleState = item.visibilityState,
-                                            enter = expandHorizontally(
-                                                expandFrom = Alignment.Start,
-                                                animationSpec = tween(durationMillis = 180)
-                                            ) + fadeIn(animationSpec = tween(durationMillis = 180)) + scaleIn(
-                                                initialScale = 0.88f,
-                                                animationSpec = tween(durationMillis = 180)
-                                            ),
-                                            exit = shrinkHorizontally(
-                                                shrinkTowards = Alignment.Start,
-                                                animationSpec = tween(durationMillis = 140)
-                                            ) + fadeOut(animationSpec = tween(durationMillis = 140)) + scaleOut(
-                                                targetScale = 0.88f,
-                                                animationSpec = tween(durationMillis = 140)
-                                            )
+                                        val isHighlighted = photo.id == highlightedPhotoId
+                                        Box(
+                                            modifier = Modifier
+                                                .animateItem(
+                                                    fadeInSpec = tween(durationMillis = 180),
+                                                    placementSpec = spring(
+                                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                                        stiffness = Spring.StiffnessMediumLow
+                                                    ),
+                                                    fadeOutSpec = tween(durationMillis = 140)
+                                                )
+                                                .width(44.dp)
+                                                .height(50.dp),
+                                            contentAlignment = Alignment.TopCenter
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .width(44.dp)
-                                                    .height(50.dp),
-                                                contentAlignment = Alignment.TopCenter
+                                                    .size(44.dp)
+                                                    .clip(shape)
+                                                    .clickable { onPreviewPhoto(photo) }
+                                            ) {
+                                                AsyncImage(
+                                                    model = imageRequest,
+                                                    contentDescription = null,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clip(shape),
+                                                    contentScale = ContentScale.Crop
+                                                )
+                                            }
+
+                                            androidx.compose.animation.AnimatedVisibility(
+                                                visible = isHighlighted,
+                                                enter = fadeIn(tween(160)) + scaleIn(
+                                                    initialScale = 0.6f,
+                                                    animationSpec = tween(160)
+                                                ),
+                                                exit = fadeOut(tween(120)) + scaleOut(
+                                                    targetScale = 0.6f,
+                                                    animationSpec = tween(120)
+                                                ),
+                                                modifier = Modifier.align(Alignment.BottomCenter)
                                             ) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(44.dp)
-                                                        .clip(shape)
-                                                        .clickable { onPreviewPhoto(item.photo) }
-                                                ) {
-                                                    AsyncImage(
-                                                        model = imageRequest,
-                                                        contentDescription = null,
-                                                        modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .clip(shape),
-                                                        contentScale = ContentScale.Crop
-                                                    )
-                                                }
-
-                                                if (isHighlighted) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .align(Alignment.BottomCenter)
-                                                            .width(22.dp)
-                                                            .height(3.dp)
-                                                            .clip(ContinuousRoundedRectangle(2.dp))
-                                                            .background(processingThumbnailIndicatorColor)
-                                                    )
-                                                }
+                                                        .width(22.dp)
+                                                        .height(3.dp)
+                                                        .clip(ContinuousRoundedRectangle(2.dp))
+                                                        .background(processingThumbnailIndicatorColor)
+                                                )
                                             }
                                         }
                                     }
                                 }
 
-                                if (hasLeftOverflow) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.CenterStart)
-                                            .width(6.dp)
-                                            .fillMaxHeight()
-                                            .background(
-                                                Brush.horizontalGradient(
-                                                    colors = listOf(
-                                                        MaterialTheme.colorScheme.surfaceVariant,
-                                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0f)
-                                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .width(8.dp)
+                                        .fillMaxHeight()
+                                        .graphicsLayer { alpha = leftOverflowAlpha }
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                colors = listOf(
+                                                    MaterialTheme.colorScheme.surfaceVariant,
+                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0f)
                                                 )
                                             )
-                                    )
-                                }
+                                        )
+                                )
 
-                                if (hasRightOverflow) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.CenterEnd)
-                                            .width(6.dp)
-                                            .fillMaxHeight()
-                                            .background(
-                                                Brush.horizontalGradient(
-                                                    colors = listOf(
-                                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0f),
-                                                        MaterialTheme.colorScheme.surfaceVariant
-                                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .width(8.dp)
+                                        .fillMaxHeight()
+                                        .graphicsLayer { alpha = rightOverflowAlpha }
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                colors = listOf(
+                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0f),
+                                                    MaterialTheme.colorScheme.surfaceVariant
                                                 )
                                             )
-                                    )
-                                }
+                                        )
+                                )
                             }
                         }.map {
                             it.measure(looseConstraints.copy(minWidth = listMaxWidth, maxWidth = listMaxWidth))
