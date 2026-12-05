@@ -225,6 +225,7 @@ class MainActivity : ComponentActivity() {
                                 onRefresh = { viewModel.loadPhotos() },
                                 onToggleSelection = { viewModel.toggleSelection(it) },
                                 onToggleDaySelection = { viewModel.toggleSelectionForIds(it) },
+                                onSetSelection = { viewModel.setSelection(it) },
                                 onPreviewPhoto = { openPhotoPreview(it) },
                                 scrollState = gridScrollState,
                                 bottomContentPadding = PhotoGridBottomClearance,

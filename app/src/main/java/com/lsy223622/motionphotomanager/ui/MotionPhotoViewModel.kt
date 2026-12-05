@@ -102,6 +102,27 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun setSelection(selectedIds: Set<Long>) {
+        _uiState.update { state ->
+            val validIds = state.photos.asSequence().map { it.id }.toSet()
+            val normalized = selectedIds.intersect(validIds)
+            if (normalized == state.selectedIds) {
+                state
+            } else {
+                state.copy(
+                    selectedIds = normalized,
+                    selectedReclaimedBytes = calculateReclaimedBytes(
+                        photos = state.photos,
+                        selectedIds = normalized,
+                        mode = state.processingMode,
+                        deleteOriginalAfterProcessing = state.deleteOriginalAfterProcessing
+                    ),
+                    isConfirming = false
+                )
+            }
+        }
+    }
+
     fun toggleSelectionForIds(photoIds: Set<Long>) {
         if (photoIds.isEmpty()) return
 

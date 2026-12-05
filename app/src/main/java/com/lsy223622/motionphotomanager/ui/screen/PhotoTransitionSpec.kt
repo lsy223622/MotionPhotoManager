@@ -45,6 +45,7 @@ internal data class ClosingPhotoFlight(
 @Stable
 internal class PhotoBoundsRegistry {
     private var rootOrigin: Offset = Offset.Zero
+    private var gridOrigin: Offset = Offset.Zero
     var rootSize: IntSize = IntSize.Zero
         private set
     var gridTopY: Float = 0f
@@ -65,7 +66,8 @@ internal class PhotoBoundsRegistry {
 
     fun updateGridViewport(coords: LayoutCoordinates) {
         if (coords.isAttached) {
-            gridTopY = (coords.positionInRoot().y - rootOrigin.y).coerceAtLeast(0f)
+            gridOrigin = coords.positionInRoot() - rootOrigin
+            gridTopY = gridOrigin.y.coerceAtLeast(0f)
         }
     }
 
@@ -89,6 +91,17 @@ internal class PhotoBoundsRegistry {
     }
 
     fun getBounds(photoId: Long): Rect? = boundsByPhotoId[photoId]
+
+    fun findPhotoIdAtGridPoint(localGridOffset: Offset): Long? {
+        val point = gridOrigin + localGridOffset
+        return boundsByPhotoId.entries.firstOrNull { (_, rect) ->
+            rect.contains(point)
+        }?.key
+    }
+
+    fun toRootRelativeRect(rectInRoot: Rect): Rect {
+        return rectInRoot.translate(-rootOrigin.x, -rootOrigin.y)
+    }
 }
 
 internal fun computePreviewTargetRect(

@@ -6,7 +6,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -27,17 +29,30 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -46,6 +61,7 @@ import com.lsy223622.motionphotomanager.R
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.ui.components.CircleCheckState
 import com.lsy223622.motionphotomanager.ui.components.CircularSelectionCheckbox
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -65,6 +81,7 @@ internal fun MotionPhotoGrid(
     onRefresh: () -> Unit,
     onToggleSelection: (Long) -> Unit,
     onToggleDaySelection: (Set<Long>) -> Unit,
+    onSetSelection: (Set<Long>) -> Unit,
     onPreviewPhoto: (MotionPhoto) -> Unit,
     scrollState: LazyListState,
     bottomContentPadding: Dp = 8.dp,
@@ -73,6 +90,45 @@ internal fun MotionPhotoGrid(
     val dateFormat = stringResource(R.string.date_group_title_format)
     val groupedPhotos = remember(photos, dateFormat) { buildDateGroups(photos, dateFormat) }
     val showThumbnailCheckboxes = selectedIds.isNotEmpty()
+    val currentPhotos by rememberUpdatedState(photos)
+    val currentSelectedIds by rememberUpdatedState(selectedIds)
+    val currentOnSetSelection by rememberUpdatedState(onSetSelection)
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val edgeThresholdPx = with(density) { 72.dp.toPx() }
+    val maxAutoScrollStepPx = with(density) { 18.dp.toPx() }
+
+    var gridViewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var autoScrollSpeed by remember { mutableFloatStateOf(0f) }
+    var lastDragLocalOffset by remember { mutableStateOf<Offset?>(null) }
+    var dragAnchorIndex by remember { mutableStateOf<Int?>(null) }
+    var dragBaseSelection by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var dragSelectMode by remember { mutableStateOf(true) }
+
+    fun applyDragRangeAt(localOffset: Offset) {
+        val anchor = dragAnchorIndex ?: return
+        val hoveredId = boundsRegistry.findPhotoIdAtGridPoint(localOffset) ?: return
+        val hoveredIndex = currentPhotos.indexOfFirst { it.id == hoveredId }
+        if (hoveredIndex < 0) return
+
+        val startIndex = minOf(anchor, hoveredIndex)
+        val endIndex = maxOf(anchor, hoveredIndex)
+        val rangeIds = currentPhotos.subList(startIndex, endIndex + 1).map { it.id }.toSet()
+        val updated = if (dragSelectMode) {
+            dragBaseSelection + rangeIds
+        } else {
+            dragBaseSelection - rangeIds
+        }
+        currentOnSetSelection(updated)
+    }
+
+    LaunchedEffect(autoScrollSpeed) {
+        while (autoScrollSpeed != 0f) {
+            scrollState.scrollBy(autoScrollSpeed)
+            lastDragLocalOffset?.let(::applyDragRangeAt)
+            delay(16L)
+        }
+    }
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -83,7 +139,55 @@ internal fun MotionPhotoGrid(
     ) {
         LazyColumn(
             state = scrollState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { gridViewportSize = it }
+                .pointerInput(Unit) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { offset ->
+                            val startId = boundsRegistry.findPhotoIdAtGridPoint(offset) ?: return@detectDragGesturesAfterLongPress
+                            val startIndex = currentPhotos.indexOfFirst { it.id == startId }
+                            if (startIndex < 0) return@detectDragGesturesAfterLongPress
+
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            dragAnchorIndex = startIndex
+                            dragBaseSelection = currentSelectedIds
+                            dragSelectMode = startId !in currentSelectedIds
+                            lastDragLocalOffset = offset
+                            applyDragRangeAt(offset)
+                        },
+                        onDrag = { change, _ ->
+                            if (dragAnchorIndex == null) return@detectDragGesturesAfterLongPress
+                            change.consume()
+                            val pos = change.position
+                            lastDragLocalOffset = pos
+                            applyDragRangeAt(pos)
+
+                            val viewportHeight = gridViewportSize.height.toFloat()
+                            autoScrollSpeed = when {
+                                pos.y < edgeThresholdPx -> {
+                                    val factor = ((edgeThresholdPx - pos.y) / edgeThresholdPx).coerceIn(0f, 1f)
+                                    -maxAutoScrollStepPx * factor
+                                }
+                                viewportHeight > 0f && pos.y > viewportHeight - edgeThresholdPx -> {
+                                    val factor = ((pos.y - (viewportHeight - edgeThresholdPx)) / edgeThresholdPx).coerceIn(0f, 1f)
+                                    maxAutoScrollStepPx * factor
+                                }
+                                else -> 0f
+                            }
+                        },
+                        onDragEnd = {
+                            autoScrollSpeed = 0f
+                            dragAnchorIndex = null
+                            lastDragLocalOffset = null
+                        },
+                        onDragCancel = {
+                            autoScrollSpeed = 0f
+                            dragAnchorIndex = null
+                            lastDragLocalOffset = null
+                        }
+                    )
+                },
             contentPadding = PaddingValues(
                 start = 8.dp,
                 top = 8.dp,
@@ -225,14 +329,7 @@ private fun PhotoGridItem(
                 boundsRegistry.updateItemCoordinates(photo.id, coords)
             }
             .clip(ContinuousRoundedRectangle(GridThumbnailCornerRadius))
-            .combinedClickable(
-                onClick = { onPreviewPhoto(photo) },
-                onLongClick = {
-                    if (!showSelectionControls) {
-                        onToggleSelection(photo.id)
-                    }
-                }
-            )
+            .clickable { onPreviewPhoto(photo) }
     ) {
         AsyncImage(
             model = imageRequest,
