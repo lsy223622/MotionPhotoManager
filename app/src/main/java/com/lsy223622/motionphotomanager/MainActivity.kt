@@ -60,7 +60,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -165,11 +164,7 @@ class MainActivity : ComponentActivity() {
                 var closingFlight by remember { mutableStateOf<ClosingPhotoFlight?>(null) }
                 var openOverride by remember { mutableStateOf<FlightLiveState?>(null) }
 
-                fun openPhotoPreview(
-                    photo: MotionPhoto,
-                    sourceRectInRoot: Rect? = null,
-                    sourceCornerDp: Float = GridThumbnailCornerRadius.value
-                ) {
+                fun openPhotoPreview(photo: MotionPhoto) {
                     val activeClosing = closingFlight
                     if (activeClosing != null && activeClosing.photo.id == photo.id) {
                         val live = activeClosing.liveState
@@ -179,12 +174,6 @@ class MainActivity : ComponentActivity() {
                             currentScrimAlpha = live.currentScrimAlpha
                         )
                         closingFlight = null
-                    } else if (sourceRectInRoot != null) {
-                        openOverride = FlightLiveState(
-                            currentRect = boundsRegistry.toRootRelativeRect(sourceRectInRoot),
-                            currentCornerDp = sourceCornerDp,
-                            currentScrimAlpha = 0f
-                        )
                     } else {
                         openOverride = null
                     }
@@ -299,16 +288,8 @@ class MainActivity : ComponentActivity() {
                         onStartProcessing = { viewModel.startProcessing(trashLauncher) },
                         onStopProcessing = { viewModel.requestStopProcessing() },
                         onSetConfirming = { viewModel.setConfirming(it) },
-                        onPreviewPhoto = { photo, rect ->
-                            openPhotoPreview(
-                                photo = photo,
-                                sourceRectInRoot = rect,
-                                sourceCornerDp = 8f
-                            )
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = FloatingConsoleBottomPadding, start = 16.dp, end = 16.dp)
+                        onPreviewPhoto = { openPhotoPreview(it) },
+                        modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }
             }

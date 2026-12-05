@@ -3,8 +3,10 @@ package com.lsy223622.motionphotomanager.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColor
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -18,6 +20,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,10 +28,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,15 +58,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -69,7 +71,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.toSize
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -106,11 +107,23 @@ fun BottomFloatingConsole(
     onStartProcessing: () -> Unit,
     onStopProcessing: () -> Unit,
     onSetConfirming: (Boolean) -> Unit,
-    onPreviewPhoto: (MotionPhoto, Rect?) -> Unit,
+    onPreviewPhoto: (MotionPhoto) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isSelecting = uiState.selectedIds.isNotEmpty() && !uiState.isProcessing
     val showExpandedConsole = isSelecting || uiState.isProcessing
+    val isInPreview = uiState.previewPhoto != null
+    val isHiddenInPreview = isInPreview && !showExpandedConsole
+    val isFilmstripMode = isInPreview && showExpandedConsole
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val morphSpringDp = spring<Dp>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMediumLow
+    )
+    val morphSpringFloat = spring<Float>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMediumLow
+    )
     val bottomActionPadding = 16.dp
     val collapsedConsoleHeight = 80.dp
     val cancelActionButtonWidth = 92.dp
@@ -126,17 +139,85 @@ fun BottomFloatingConsole(
         targetState = consoleMode,
         label = "BottomConsoleTransition"
     )
-    val consoleHeight by consoleTransition.animateDp(
-        transitionSpec = {
-            spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            )
+    val outerHorizontalPadding by animateDpAsState(
+        targetValue = if (isFilmstripMode) 0.dp else 16.dp,
+        animationSpec = morphSpringDp,
+        label = "ConsoleOuterHorizontalPadding"
+    )
+    val outerBottomPadding by animateDpAsState(
+        targetValue = if (isFilmstripMode) 0.dp else 32.dp,
+        animationSpec = morphSpringDp,
+        label = "ConsoleOuterBottomPadding"
+    )
+    val consoleCornerRadius by animateDpAsState(
+        targetValue = if (isFilmstripMode) 0.dp else 40.dp,
+        animationSpec = morphSpringDp,
+        label = "ConsoleCornerRadius"
+    )
+    val consoleElevation by animateDpAsState(
+        targetValue = if (isFilmstripMode) 0.dp else 8.dp,
+        animationSpec = morphSpringDp,
+        label = "ConsoleElevation"
+    )
+    val consoleSurfaceColor by animateColorAsState(
+        targetValue = if (isFilmstripMode) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = tween(durationMillis = 220),
+        label = "ConsoleSurfaceColor"
+    )
+    val consoleHeight by animateDpAsState(
+        targetValue = when {
+            isFilmstripMode -> 68.dp + navBarBottom
+            consoleMode == ConsoleMode.Idle -> collapsedConsoleHeight
+            else -> 140.dp
         },
+        animationSpec = morphSpringDp,
         label = "ConsoleHeight"
-    ) { mode ->
-        if (mode == ConsoleMode.Idle) collapsedConsoleHeight else 140.dp
-    }
+    )
+    val consoleTranslationY by animateDpAsState(
+        targetValue = if (isHiddenInPreview) 140.dp else 0.dp,
+        animationSpec = morphSpringDp,
+        label = "ConsoleTranslationY"
+    )
+    val consoleAlpha by animateFloatAsState(
+        targetValue = if (isHiddenInPreview) 0f else 1f,
+        animationSpec = tween(durationMillis = 180),
+        label = "ConsoleAlpha"
+    )
+    val bottomActionRowAlpha by animateFloatAsState(
+        targetValue = if (isFilmstripMode) 0f else 1f,
+        animationSpec = tween(durationMillis = 160),
+        label = "BottomActionRowAlpha"
+    )
+    val bottomActionRowTranslationY by animateDpAsState(
+        targetValue = if (isFilmstripMode) 72.dp else 0.dp,
+        animationSpec = morphSpringDp,
+        label = "BottomActionRowTranslationY"
+    )
+    val summaryLine1Color by animateColorAsState(
+        targetValue = if (isFilmstripMode) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 200),
+        label = "SummaryLine1Color"
+    )
+    val summaryLine2Color by animateColorAsState(
+        targetValue = if (isFilmstripMode) Color.White else MaterialTheme.colorScheme.primary,
+        animationSpec = tween(durationMillis = 200),
+        label = "SummaryLine2Color"
+    )
+    val overflowEdgeColor by animateColorAsState(
+        targetValue = if (isFilmstripMode) Color.Black else MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = tween(durationMillis = 200),
+        label = "OverflowEdgeColor"
+    )
+    val filmstripHorizontalPadding by animateDpAsState(
+        targetValue = if (isFilmstripMode) 16.dp else 24.dp,
+        animationSpec = morphSpringDp,
+        label = "FilmstripHorizontalPadding"
+    )
+    val filmstripTopPadding by animateDpAsState(
+        targetValue = if (isFilmstripMode) 8.dp else 14.dp,
+        animationSpec = morphSpringDp,
+        label = "FilmstripTopPadding"
+    )
     val thumbnailListState = rememberLazyListState()
     var previousDisplayPhotoIds by remember { mutableStateOf<List<Long>>(emptyList()) }
 
@@ -291,12 +372,40 @@ fun BottomFloatingConsole(
         }
     }
 
+    LaunchedEffect(uiState.previewPhoto?.id, renderedDisplayPhotos) {
+        val previewId = uiState.previewPhoto?.id ?: return@LaunchedEffect
+        val targetIndex = renderedDisplayPhotos.indexOfFirst { it.id == previewId }
+        if (targetIndex < 0) return@LaunchedEffect
+
+        withFrameNanos { }
+        val layoutInfo = thumbnailListState.layoutInfo
+        val targetItemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
+        val isFullyVisible = targetItemInfo != null &&
+            targetItemInfo.offset >= layoutInfo.viewportStartOffset &&
+            targetItemInfo.offset + targetItemInfo.size <= layoutInfo.viewportEndOffset
+
+        if (!isFullyVisible) {
+            thumbnailListState.animateScrollToItem(index = targetIndex)
+        }
+    }
+
     Surface(
-        modifier = modifier.fillMaxWidth().height(consoleHeight),
-        shape = ContinuousRoundedRectangle(40.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        tonalElevation = 8.dp,
-        shadowElevation = 8.dp
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                start = outerHorizontalPadding,
+                end = outerHorizontalPadding,
+                bottom = outerBottomPadding
+            )
+            .height(consoleHeight)
+            .graphicsLayer {
+                translationY = consoleTranslationY.toPx()
+                alpha = consoleAlpha
+            },
+        shape = ContinuousRoundedRectangle(consoleCornerRadius),
+        color = consoleSurfaceColor,
+        tonalElevation = consoleElevation,
+        shadowElevation = consoleElevation
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             AnimatedVisibility(
@@ -346,7 +455,14 @@ fun BottomFloatingConsole(
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 24.dp, top = 14.dp, end = 24.dp, bottom = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = filmstripHorizontalPadding,
+                            top = filmstripTopPadding,
+                            end = filmstripHorizontalPadding,
+                            bottom = 8.dp
+                        ),
                     horizontalArrangement = Arrangement.Start,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -358,7 +474,7 @@ fun BottomFloatingConsole(
                             Column(horizontalAlignment = Alignment.Start) {
                                 Text(
                                     text = summaryLine1Text,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = summaryLine1Color,
                                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                     maxLines = 1,
                                     softWrap = false,
@@ -366,7 +482,7 @@ fun BottomFloatingConsole(
                                 )
                                 Text(
                                     text = summaryLine2Text,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = summaryLine2Color,
                                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
@@ -399,6 +515,7 @@ fun BottomFloatingConsole(
                                         }
                                         val shape = ContinuousRoundedRectangle(8.dp)
                                         val isHighlighted = photo.id == highlightedPhotoId
+                                        val isActivePreviewThumb = isInPreview && photo.id == uiState.previewPhoto?.id
                                         Box(
                                             modifier = Modifier
                                                 .animateItem(
@@ -413,18 +530,18 @@ fun BottomFloatingConsole(
                                                 .height(50.dp),
                                             contentAlignment = Alignment.TopCenter
                                         ) {
-                                            var itemCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                                             Box(
                                                 modifier = Modifier
                                                     .size(44.dp)
-                                                    .onGloballyPositioned { itemCoords = it }
                                                     .clip(shape)
-                                                    .clickable {
-                                                        val rect = itemCoords
-                                                            ?.takeIf { it.isAttached }
-                                                            ?.let { Rect(it.positionInRoot(), it.size.toSize()) }
-                                                        onPreviewPhoto(photo, rect)
-                                                    }
+                                                    .then(
+                                                        if (isActivePreviewThumb) {
+                                                            Modifier.border(2.dp, Color.White, shape)
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    )
+                                                    .clickable { onPreviewPhoto(photo) }
                                             ) {
                                                 AsyncImage(
                                                     model = imageRequest,
@@ -469,8 +586,8 @@ fun BottomFloatingConsole(
                                         .background(
                                             Brush.horizontalGradient(
                                                 colors = listOf(
-                                                    MaterialTheme.colorScheme.surfaceVariant,
-                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0f)
+                                                    overflowEdgeColor,
+                                                    overflowEdgeColor.copy(alpha = 0f)
                                                 )
                                             )
                                         )
@@ -485,8 +602,8 @@ fun BottomFloatingConsole(
                                         .background(
                                             Brush.horizontalGradient(
                                                 colors = listOf(
-                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0f),
-                                                    MaterialTheme.colorScheme.surfaceVariant
+                                                    overflowEdgeColor.copy(alpha = 0f),
+                                                    overflowEdgeColor
                                                 )
                                             )
                                         )
@@ -516,6 +633,10 @@ fun BottomFloatingConsole(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .height(86.dp)
+                    .graphicsLayer {
+                        translationY = bottomActionRowTranslationY.toPx()
+                        alpha = bottomActionRowAlpha
+                    }
                     .background(
                         brush = Brush.verticalGradient(
                             colorStops = arrayOf(
@@ -532,6 +653,10 @@ fun BottomFloatingConsole(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        translationY = bottomActionRowTranslationY.toPx()
+                        alpha = bottomActionRowAlpha
+                    }
                     .padding(start = 16.dp, top = 6.dp, end = 16.dp, bottom = bottomActionPadding),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -607,7 +732,7 @@ fun BottomFloatingConsole(
                                     isSelecting -> onSetConfirming(true)
                                 }
                             },
-                            enabled = !uiState.isProcessing || !uiState.isStopRequested,
+                            enabled = !isInPreview && (!uiState.isProcessing || !uiState.isStopRequested),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = primaryButtonContainerColor,
                                 contentColor = primaryButtonContentColor,
