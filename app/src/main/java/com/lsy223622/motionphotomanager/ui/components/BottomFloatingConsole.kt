@@ -615,12 +615,14 @@ fun BottomFloatingConsole(
 
                         val listHeight = listPlaceables.maxOfOrNull { it.height } ?: 0
                         val layoutHeight = maxOf(summaryHeight, listHeight)
+                        val thumbnailHeightPx = 44.dp.roundToPx()
+                        val listTop = (layoutHeight - listHeight) / 2
                         layout(constraints.maxWidth, layoutHeight) {
                             listPlaceables.forEach { it.placeRelative(0, (layoutHeight - it.height) / 2) }
                             summaryPlaceables.forEach {
                                 it.placeRelative(
                                     x = constraints.maxWidth - it.width,
-                                    y = (layoutHeight - it.height) / 2
+                                    y = listTop + (thumbnailHeightPx - it.height) / 2
                                 )
                             }
                         }
