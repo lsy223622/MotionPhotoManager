@@ -60,6 +60,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -171,6 +172,11 @@ internal fun MotionPhotoPreviewScreen(
     var heroEndCornerDp by remember { mutableFloatStateOf(0f) }
     var heroStartScrimAlpha by remember { mutableFloatStateOf(initialStartScrimAlpha) }
     var heroEndScrimAlpha by remember { mutableFloatStateOf(1f) }
+    var openingClippedBelowTopChrome by remember(photo.id) {
+        val clipY = boundsRegistry.topChromeClipY
+        val startTop = (initialStartRect ?: boundsRegistry.getBounds(photo.id))?.top ?: Float.MAX_VALUE
+        mutableStateOf(clipY > 0f && startTop < clipY)
+    }
 
     var interruptBaseRect by remember { mutableStateOf<Rect?>(null) }
     var interruptBaseCornerDp by remember { mutableFloatStateOf(0f) }
@@ -300,6 +306,8 @@ internal fun MotionPhotoPreviewScreen(
         heroEndCornerDp = 0f
         heroStartScrimAlpha = fromScrimAlpha
         heroEndScrimAlpha = 1f
+        val clipY = boundsRegistry.topChromeClipY
+        openingClippedBelowTopChrome = clipY > 0f && fromRect != null && fromRect.top < clipY
         openingAnimationFinished = false
         phase = PreviewPhase.Opening
 
@@ -806,6 +814,15 @@ internal fun MotionPhotoPreviewScreen(
                     { (interruptBaseCornerDp + interruptDismissProgress() * 5f).coerceIn(0f, GridThumbnailCornerRadius.value) }
                 } else {
                     null
+                },
+                topChromeClipYProvider = { boundsRegistry.topChromeClipY },
+                topChromeClipEnabledProvider = { openingClippedBelowTopChrome },
+                topChromeSliceAlphaProvider = { currentScrimAlpha() },
+                onRectUpdated = { rect ->
+                    val clipY = boundsRegistry.topChromeClipY
+                    if (openingClippedBelowTopChrome && clipY > 0f && rect.top >= clipY) {
+                        openingClippedBelowTopChrome = false
+                    }
                 }
             )
 
@@ -953,13 +970,17 @@ internal fun ClosingPhotoOverlay(
     onFinished: () -> Unit
 ) {
     val progress = remember(flight.id) { Animatable(0f) }
-    val dockTolerancePx = with(LocalDensity.current) { 12.dp.toPx() }
     var lastValidDestRect by remember(flight.id) {
         mutableStateOf(boundsRegistry.getBounds(flight.photo.id))
     }
-    var clippedBelowTopBar by remember(flight.id) {
-        val initialClipY = boundsRegistry.resolveTopChromeClipY(dockTolerancePx)
+    var clippedBelowTopChrome by remember(flight.id) {
+        val initialClipY = boundsRegistry.topChromeClipY
         mutableStateOf(initialClipY > 0f && flight.startRect.top >= initialClipY)
+    }
+    var destPartiallyCoveredByTopChrome by remember(flight.id) {
+        val initialClipY = boundsRegistry.topChromeClipY
+        val initialDestTop = boundsRegistry.getBounds(flight.photo.id)?.top ?: Float.MAX_VALUE
+        mutableStateOf(initialClipY > 0f && initialDestTop < initialClipY)
     }
 
     LaunchedEffect(flight.id) {
@@ -996,19 +1017,16 @@ internal fun ClosingPhotoOverlay(
                 .build()
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawWithContent {
-                    val clipTop = boundsRegistry.resolveTopChromeClipY(dockTolerancePx)
-                    if (clippedBelowTopBar && clipTop > 0f) {
-                        clipRect(top = clipTop) {
-                            this@drawWithContent.drawContent()
-                        }
-                    } else {
-                        drawContent()
-                    }
+        TopChromeClippedLayer(
+            clipTopProvider = { boundsRegistry.topChromeClipY },
+            enabledProvider = { clippedBelowTopChrome || destPartiallyCoveredByTopChrome },
+            topSliceAlphaProvider = {
+                if (clippedBelowTopChrome) {
+                    0f
+                } else {
+                    (flight.startScrimAlpha * (1f - progress.value)).coerceIn(0f, 1f)
                 }
+            }
         ) {
             AsyncImage(
                 model = imageRequest,
@@ -1026,11 +1044,24 @@ internal fun ClosingPhotoOverlay(
                         val rect = if (dest != null) {
                             lerpRect(flight.startRect, dest, t)
                         } else {
-                            flight.startRect
+                            val fallbackW = flight.startRect.width * 0.55f
+                            val fallbackH = flight.startRect.height * 0.55f
+                            val cx = constraints.maxWidth / 2f
+                            val cy = constraints.maxHeight / 2f
+                            val centerEndRect = Rect(
+                                left = cx - fallbackW / 2f,
+                                top = cy - fallbackH / 2f,
+                                right = cx + fallbackW / 2f,
+                                bottom = cy + fallbackH / 2f
+                            )
+                            lerpRect(flight.startRect, centerEndRect, t)
                         }
-                        val topChromeClipY = boundsRegistry.resolveTopChromeClipY(dockTolerancePx)
-                        if (!clippedBelowTopBar && topChromeClipY > 0f && rect.top >= topChromeClipY) {
-                            clippedBelowTopBar = true
+                        val topChromeClipY = boundsRegistry.topChromeClipY
+                        if (liveDest != null) {
+                            destPartiallyCoveredByTopChrome = topChromeClipY > 0f && liveDest.top < topChromeClipY
+                        }
+                        if (!clippedBelowTopChrome && topChromeClipY > 0f && rect.top >= topChromeClipY) {
+                            clippedBelowTopChrome = true
                         }
                         val cornerDp = lerpFloat(flight.startCornerDp, GridThumbnailCornerRadius.value, t)
                         val scrimAlpha = (flight.startScrimAlpha * (1f - t)).coerceIn(0f, 1f)
@@ -1050,11 +1081,6 @@ internal fun ClosingPhotoOverlay(
                             ) {
                                 if (liveDest == null) {
                                     alpha = (1f - t).coerceIn(0f, 1f)
-                                    if (dest == null) {
-                                        val fallbackScale = lerpFloat(1f, 0.85f, t)
-                                        scaleX = fallbackScale
-                                        scaleY = fallbackScale
-                                    }
                                 }
                                 if (cornerDp > 0.1f) {
                                     shape = ContinuousRoundedRectangle(cornerDp.dp)
@@ -1236,6 +1262,48 @@ private fun PreviewStaticImage(
 }
 
 @Composable
+private fun TopChromeClippedLayer(
+    clipTopProvider: () -> Float,
+    enabledProvider: () -> Boolean,
+    topSliceAlphaProvider: () -> Float,
+    content: @Composable () -> Unit
+) {
+    val topSlicePaint = remember { Paint() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithContent {
+                val clipTop = clipTopProvider()
+                if (enabledProvider() && clipTop > 0f) {
+                    clipRect(top = clipTop) {
+                        this@drawWithContent.drawContent()
+                    }
+                    val topAlpha = topSliceAlphaProvider().coerceIn(0f, 1f)
+                    if (topAlpha > 0.004f) {
+                        clipRect(bottom = clipTop) {
+                            if (topAlpha >= 0.996f) {
+                                this@drawWithContent.drawContent()
+                            } else {
+                                topSlicePaint.alpha = topAlpha
+                                drawContext.canvas.saveLayer(
+                                    Rect(0f, 0f, size.width, clipTop),
+                                    topSlicePaint
+                                )
+                                this@drawWithContent.drawContent()
+                                drawContext.canvas.restore()
+                            }
+                        }
+                    }
+                } else {
+                    drawContent()
+                }
+            }
+    ) {
+        content()
+    }
+}
+
+@Composable
 private fun FlyingHeroPhoto(
     photo: MotionPhoto,
     startRect: Rect?,
@@ -1245,7 +1313,11 @@ private fun FlyingHeroPhoto(
     isClosing: Boolean,
     progressProvider: () -> Float,
     liveRectProvider: (() -> Rect)? = null,
-    liveCornerDpProvider: (() -> Float)? = null
+    liveCornerDpProvider: (() -> Float)? = null,
+    topChromeClipYProvider: () -> Float = { 0f },
+    topChromeClipEnabledProvider: () -> Boolean = { false },
+    topChromeSliceAlphaProvider: () -> Float = { 1f },
+    onRectUpdated: (Rect) -> Unit = {}
 ) {
     val context = LocalContext.current
     val requestRect = endRect ?: startRect
@@ -1265,7 +1337,11 @@ private fun FlyingHeroPhoto(
             .build()
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    TopChromeClippedLayer(
+        clipTopProvider = topChromeClipYProvider,
+        enabledProvider = topChromeClipEnabledProvider,
+        topSliceAlphaProvider = topChromeSliceAlphaProvider
+    ) {
         AsyncImage(
             model = imageRequest,
             contentDescription = photo.name,
@@ -1281,6 +1357,7 @@ private fun FlyingHeroPhoto(
                     } else {
                         fallbackRect
                     }
+                    onRectUpdated(rect)
                     val targetWidth = rect.width.roundToInt().coerceAtLeast(1)
                     val targetHeight = rect.height.roundToInt().coerceAtLeast(1)
                     val placeable = measurable.measure(Constraints.fixed(targetWidth, targetHeight))
