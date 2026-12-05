@@ -200,8 +200,8 @@ class MainActivity : ComponentActivity() {
                 }
                 val settleDetailsDrag: (Float) -> Unit = { velocityY ->
                     val targetExpand = when {
-                        velocityY < -700f -> true
-                        velocityY > 700f -> false
+                        velocityY < -500f -> true
+                        velocityY > 500f -> false
                         else -> previewDetailsProgress.value >= 0.4f
                     }
                     animateDetailsTo(targetExpand)

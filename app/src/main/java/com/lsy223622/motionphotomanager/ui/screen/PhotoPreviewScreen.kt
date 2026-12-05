@@ -70,6 +70,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -253,6 +254,12 @@ internal fun MotionPhotoPreviewScreen(
     var topBarHeightPx by remember { mutableIntStateOf(0) }
     val isDetailsOpen = detailsProgress > 0.05f
     var isAllPhotosStripExpanded by remember { mutableStateOf(false) }
+    val currentIsDetailsOpen by rememberUpdatedState(isDetailsOpen)
+    val currentIsAllPhotosStripExpanded by rememberUpdatedState(isAllPhotosStripExpanded)
+    val currentOnDragDetails by rememberUpdatedState(onDragDetails)
+    val currentOnSettleDetails by rememberUpdatedState(onSettleDetails)
+    val currentOnSetDetailsExpanded by rememberUpdatedState(onSetDetailsExpanded)
+    val currentOnToggleImmersive by rememberUpdatedState(onToggleImmersive)
 
     LaunchedEffect(isImmersive, isDetailsOpen) {
         if (isImmersive || isDetailsOpen) {
@@ -707,7 +714,7 @@ internal fun MotionPhotoPreviewScreen(
                 }
 
                 val gestureModifier = Modifier
-                    .pointerInput(pagePhoto.id, isActivePage, isDetailsOpen) {
+                    .pointerInput(pagePhoto.id, isActivePage) {
                         val touchSlop = viewConfiguration.touchSlop
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
@@ -773,13 +780,13 @@ internal fun MotionPhotoPreviewScreen(
                                         if (totalDy < -touchSlop && abs(totalDy) > abs(totalDx) * 1.15f) {
                                             dragMode = PreviewDragMode.Details
                                             isAllPhotosStripExpanded = false
-                                            onDragDetails(totalDy)
+                                            currentOnDragDetails(totalDy)
                                             velocityTracker.addPosition(change.uptimeMillis, change.position)
                                             change.consume()
                                         } else if (totalDy > touchSlop && abs(totalDy) > abs(totalDx) * 1.2f) {
-                                            if (isDetailsOpen) {
+                                            if (currentIsDetailsOpen) {
                                                 dragMode = PreviewDragMode.Details
-                                                onDragDetails(totalDy)
+                                                currentOnDragDetails(totalDy)
                                             } else {
                                                 dragMode = PreviewDragMode.Dismiss
                                                 isAllPhotosStripExpanded = false
@@ -800,7 +807,7 @@ internal fun MotionPhotoPreviewScreen(
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
                                         change.consume()
                                     } else if (dragMode == PreviewDragMode.Details) {
-                                        onDragDetails(delta.y)
+                                        currentOnDragDetails(delta.y)
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
                                         change.consume()
                                     }
@@ -808,7 +815,7 @@ internal fun MotionPhotoPreviewScreen(
                             } while (event.changes.any { it.pressed })
 
                             if (dragMode == PreviewDragMode.Details) {
-                                onSettleDetails(velocityTracker.calculateVelocity().y)
+                                currentOnSettleDetails(velocityTracker.calculateVelocity().y)
                             } else if (dragMode == PreviewDragMode.Dismiss) {
                                 val velocityY = velocityTracker.calculateVelocity().y
                                 val shouldDismiss = dragOffsetY > dismissThresholdPx ||
@@ -882,15 +889,15 @@ internal fun MotionPhotoPreviewScreen(
                             }
                         }
                     }
-                    .pointerInput(isActivePage, pageVideoPath, isDetailsOpen, isAllPhotosStripExpanded) {
+                    .pointerInput(isActivePage, pageVideoPath) {
                         var suppressNextTap = false
                         detectTapGestures(
                             onTap = {
                                 if (!suppressNextTap && phase == PreviewPhase.Settled && !isDraggingToDismiss) {
                                     when {
-                                        isAllPhotosStripExpanded -> isAllPhotosStripExpanded = false
-                                        isDetailsOpen -> onSetDetailsExpanded(false)
-                                        else -> onToggleImmersive()
+                                        currentIsAllPhotosStripExpanded -> isAllPhotosStripExpanded = false
+                                        currentIsDetailsOpen -> currentOnSetDetailsExpanded(false)
+                                        else -> currentOnToggleImmersive()
                                     }
                                 }
                             },

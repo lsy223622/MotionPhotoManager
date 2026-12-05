@@ -59,21 +59,24 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -145,6 +148,9 @@ fun BottomFloatingConsole(
     val density = LocalDensity.current
     val thumbItemWidthPx = with(density) { 44.dp.roundToPx() }
     val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+    var surfaceCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val currentOnDragDetails by rememberUpdatedState(onDragDetails)
+    val currentOnSettleDetails by rememberUpdatedState(onSettleDetails)
     val detailsContentHeight = 264.dp
     val detailsExtraHeight = detailsContentHeight + if (showExpandedConsole) 0.dp else navBarBottom
     val targetExpandedDetailsHeightPx = with(density) {
@@ -459,6 +465,7 @@ fun BottomFloatingConsole(
                 bottom = outerBottomPadding
             )
             .height(resolvedConsoleHeight)
+            .onGloballyPositioned { surfaceCoords = it }
             .graphicsLayer {
                 translationY = resolvedConsoleTranslationY.toPx()
                 alpha = resolvedConsoleAlpha
@@ -467,40 +474,47 @@ fun BottomFloatingConsole(
                 if (isInPreview && !isImmersiveInPreview) {
                     Modifier.pointerInput(isInPreview, isImmersiveInPreview) {
                         val touchSlop = viewConfiguration.touchSlop
+                        fun toRoot(localPos: Offset): Offset {
+                            return surfaceCoords?.takeIf { it.isAttached }?.localToRoot(localPos) ?: localPos
+                        }
                         awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var lastRootPos = toRoot(down.position)
                             var totalDx = 0f
                             var totalDy = 0f
                             var isVerticalDrag = false
                             var isHorizontalLocked = false
                             val velocityTracker = VelocityTracker()
+                            velocityTracker.addPosition(down.uptimeMillis, lastRootPos)
 
                             do {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull() ?: continue
                                 if (change.isConsumed) continue
-                                val delta = change.positionChange()
+                                val rootPos = toRoot(change.position)
+                                val delta = rootPos - lastRootPos
+                                lastRootPos = rootPos
 
                                 if (!isVerticalDrag && !isHorizontalLocked) {
                                     totalDx += delta.x
                                     totalDy += delta.y
                                     if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.15f) {
                                         isVerticalDrag = true
-                                        onDragDetails(totalDy)
-                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        currentOnDragDetails(totalDy)
+                                        velocityTracker.addPosition(change.uptimeMillis, rootPos)
                                         change.consume()
                                     } else if (abs(totalDx) > touchSlop) {
                                         isHorizontalLocked = true
                                     }
                                 } else if (isVerticalDrag) {
-                                    onDragDetails(delta.y)
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    currentOnDragDetails(delta.y)
+                                    velocityTracker.addPosition(change.uptimeMillis, rootPos)
                                     change.consume()
                                 }
                             } while (event.changes.any { it.pressed })
 
                             if (isVerticalDrag) {
-                                onSettleDetails(velocityTracker.calculateVelocity().y)
+                                currentOnSettleDetails(velocityTracker.calculateVelocity().y)
                             }
                         }
                     }
