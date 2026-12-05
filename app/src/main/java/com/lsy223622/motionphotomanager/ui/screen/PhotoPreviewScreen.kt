@@ -80,6 +80,8 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.ui.components.CircleCheckState
 import com.lsy223622.motionphotomanager.ui.components.CircularSelectionCheckbox
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -88,6 +90,7 @@ import kotlin.math.roundToInt
 
 private enum class PreviewPhase {
     Opening,
+    InterruptDragging,
     Settled
 }
 
@@ -141,6 +144,9 @@ internal fun MotionPhotoPreviewScreen(
     var viewportSize by remember { mutableStateOf(boundsRegistry.rootSize) }
     var phase by remember { mutableStateOf(PreviewPhase.Opening) }
     val transitionProgress = remember { Animatable(0f) }
+    var openingJob by remember { mutableStateOf<Job?>(null) }
+    var openingAnimationFinished by remember { mutableStateOf(false) }
+    var isOpeningPointerDown by remember { mutableStateOf(false) }
 
     var heroPhoto by remember { mutableStateOf(photo) }
     var heroStartRect by remember {
@@ -163,6 +169,13 @@ internal fun MotionPhotoPreviewScreen(
     var heroEndCornerDp by remember { mutableFloatStateOf(0f) }
     var heroStartScrimAlpha by remember { mutableFloatStateOf(initialStartScrimAlpha) }
     var heroEndScrimAlpha by remember { mutableFloatStateOf(1f) }
+
+    var interruptBaseRect by remember { mutableStateOf<Rect?>(null) }
+    var interruptBaseCornerDp by remember { mutableFloatStateOf(0f) }
+    var interruptBaseScrimAlpha by remember { mutableFloatStateOf(1f) }
+    var interruptBaseChromeAlpha by remember { mutableFloatStateOf(1f) }
+    var interruptDragX by remember { mutableFloatStateOf(0f) }
+    var interruptDragY by remember { mutableFloatStateOf(0f) }
 
     val initialIndex = remember(photos) {
         photos.indexOfFirst { it.id == photo.id }.coerceAtLeast(0)
@@ -194,10 +207,37 @@ internal fun MotionPhotoPreviewScreen(
         }
     }
 
+    fun interruptDismissProgress(): Float {
+        return if (interruptDragY > 0f) {
+            (interruptDragY / dismissDistancePx).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+    }
+
+    fun currentInterruptRect(): Rect {
+        val base = interruptBaseRect
+            ?: heroEndRect
+            ?: computePreviewTargetRect(
+                viewportSize = if (viewportSize.width > 0 && viewportSize.height > 0) viewportSize else boundsRegistry.rootSize,
+                photoAspectRatio = resolvePhotoAspectRatio(heroPhoto),
+                verticalOffsetPx = verticalOffsetPx
+            )
+        val scale = 1f - 0.25f * interruptDismissProgress()
+        val w = base.width * scale
+        val h = base.height * scale
+        val cx = base.center.x + interruptDragX
+        val cy = base.center.y + interruptDragY
+        return Rect(left = cx - w / 2f, top = cy - h / 2f, right = cx + w / 2f, bottom = cy + h / 2f)
+    }
+
     fun currentScrimAlpha(): Float {
         return when (phase) {
             PreviewPhase.Opening -> {
                 lerpFloat(heroStartScrimAlpha, heroEndScrimAlpha, transitionProgress.value).coerceIn(0f, 1f)
+            }
+            PreviewPhase.InterruptDragging -> {
+                (interruptBaseScrimAlpha * (1f - interruptDismissProgress() * 0.85f)).coerceIn(0f, 1f)
             }
             PreviewPhase.Settled -> {
                 (1f - dismissProgress() * 0.85f).coerceIn(0f, 1f)
@@ -208,6 +248,7 @@ internal fun MotionPhotoPreviewScreen(
     fun currentChromeAlpha(): Float {
         return when (phase) {
             PreviewPhase.Opening -> transitionProgress.value.coerceIn(0f, 1f)
+            PreviewPhase.InterruptDragging -> (interruptBaseChromeAlpha * (1f - interruptDismissProgress() * 2.5f)).coerceIn(0f, 1f)
             PreviewPhase.Settled -> (1f - dismissProgress() * 2.5f).coerceIn(0f, 1f)
         }
     }
@@ -219,9 +260,12 @@ internal fun MotionPhotoPreviewScreen(
         startScrimAlpha: Float,
         startChromeAlpha: Float
     ) {
+        openingJob?.cancel()
+        openingJob = null
         togglePlay = false
         pressPlay = false
         isDraggingToDismiss = false
+        isOpeningPointerDown = false
         insetsController.isAppearanceLightStatusBars = !darkTheme
         insetsController.isAppearanceLightNavigationBars = !darkTheme
 
@@ -240,6 +284,37 @@ internal fun MotionPhotoPreviewScreen(
         onStartClosing(flight)
     }
 
+    fun launchOpeningAnimation(
+        fromRect: Rect?,
+        toRect: Rect,
+        fromCornerDp: Float,
+        fromScrimAlpha: Float
+    ) {
+        openingJob?.cancel()
+        heroPhoto = photo
+        heroStartRect = fromRect
+        heroEndRect = toRect
+        heroStartCornerDp = fromCornerDp
+        heroEndCornerDp = 0f
+        heroStartScrimAlpha = fromScrimAlpha
+        heroEndScrimAlpha = 1f
+        openingAnimationFinished = false
+        phase = PreviewPhase.Opening
+
+        openingJob = scope.launch {
+            transitionProgress.snapTo(0f)
+            try {
+                transitionProgress.animateTo(1f, previewSpring())
+                openingAnimationFinished = true
+                if (phase == PreviewPhase.Opening && !isOpeningPointerDown) {
+                    phase = PreviewPhase.Settled
+                }
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         val resolvedSize = if (viewportSize.width > 0 && viewportSize.height > 0) {
             viewportSize
@@ -251,23 +326,12 @@ internal fun MotionPhotoPreviewScreen(
             photoAspectRatio = resolvePhotoAspectRatio(photo),
             verticalOffsetPx = verticalOffsetPx
         )
-        heroPhoto = photo
-        if (heroStartRect == null) {
-            heroStartRect = initialStartRect ?: boundsRegistry.getBounds(photo.id)
-        }
-        heroEndRect = targetRect
-        heroStartCornerDp = initialStartCornerDp
-        heroEndCornerDp = 0f
-        heroStartScrimAlpha = initialStartScrimAlpha
-        heroEndScrimAlpha = 1f
-        transitionProgress.snapTo(0f)
-        try {
-            transitionProgress.animateTo(1f, previewSpring())
-        } finally {
-            if (phase == PreviewPhase.Opening) {
-                phase = PreviewPhase.Settled
-            }
-        }
+        launchOpeningAnimation(
+            fromRect = initialStartRect ?: boundsRegistry.getBounds(photo.id),
+            toRect = targetRect,
+            fromCornerDp = initialStartCornerDp,
+            fromScrimAlpha = initialStartScrimAlpha
+        )
     }
 
     LaunchedEffect(phase, pagerState.settledPage, photos) {
@@ -389,6 +453,16 @@ internal fun MotionPhotoPreviewScreen(
                     startRect = currentRect,
                     startCornerDp = lerpFloat(heroStartCornerDp, heroEndCornerDp, t),
                     startScrimAlpha = lerpFloat(heroStartScrimAlpha, heroEndScrimAlpha, t),
+                    startChromeAlpha = currentChromeAlpha()
+                )
+            }
+            PreviewPhase.InterruptDragging -> {
+                val corner = (interruptBaseCornerDp + interruptDismissProgress() * 5f).coerceIn(0f, GridThumbnailCornerRadius.value)
+                startClosing(
+                    targetPhoto = heroPhoto,
+                    startRect = currentInterruptRect(),
+                    startCornerDp = corner,
+                    startScrimAlpha = currentScrimAlpha(),
                     startChromeAlpha = currentChromeAlpha()
                 )
             }
@@ -648,7 +722,7 @@ internal fun MotionPhotoPreviewScreen(
                                 }
                             },
                             onPress = {
-                                if (isActivePage && previewVideoPath != null) {
+                                if (isActivePage && (previewVideoPath != null || isLoading)) {
                                     val releasedBeforeThreshold = withTimeoutOrNull(180L) {
                                         tryAwaitRelease()
                                     } != null
@@ -720,11 +794,129 @@ internal fun MotionPhotoPreviewScreen(
                 startCornerDp = heroStartCornerDp,
                 endCornerDp = heroEndCornerDp,
                 isClosing = false,
-                progressProvider = { transitionProgress.value }
+                progressProvider = { transitionProgress.value },
+                liveRectProvider = if (phase == PreviewPhase.InterruptDragging) {
+                    { currentInterruptRect() }
+                } else {
+                    null
+                },
+                liveCornerDpProvider = if (phase == PreviewPhase.InterruptDragging) {
+                    { (interruptBaseCornerDp + interruptDismissProgress() * 5f).coerceIn(0f, GridThumbnailCornerRadius.value) }
+                } else {
+                    null
+                }
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        val touchSlop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            isOpeningPointerDown = true
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var isDraggingDown = false
+                            val velocityTracker = VelocityTracker()
+
+                            try {
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull() ?: continue
+                                    if (change.isConsumed) continue
+                                    val delta = change.positionChange()
+
+                                    if (!isDraggingDown) {
+                                        totalDx += delta.x
+                                        totalDy += delta.y
+                                        if (totalDy > touchSlop && abs(totalDy) > abs(totalDx) * 1.2f) {
+                                            val t = transitionProgress.value.coerceIn(0f, 1f)
+                                            val resolvedSize = if (viewportSize.width > 0 && viewportSize.height > 0) {
+                                                viewportSize
+                                            } else {
+                                                boundsRegistry.rootSize
+                                            }
+                                            val fallbackEnd = heroEndRect ?: computePreviewTargetRect(
+                                                viewportSize = resolvedSize,
+                                                photoAspectRatio = resolvePhotoAspectRatio(heroPhoto),
+                                                verticalOffsetPx = verticalOffsetPx
+                                            )
+                                            val start = heroStartRect
+                                            val capturedRect = if (start != null) lerpRect(start, fallbackEnd, t) else fallbackEnd
+                                            val capturedCorner = lerpFloat(heroStartCornerDp, heroEndCornerDp, t)
+                                            val capturedScrim = lerpFloat(heroStartScrimAlpha, heroEndScrimAlpha, t).coerceIn(0f, 1f)
+                                            val capturedChrome = t.coerceIn(0f, 1f)
+
+                                            openingJob?.cancel()
+                                            openingJob = null
+                                            interruptBaseRect = capturedRect
+                                            interruptBaseCornerDp = capturedCorner
+                                            interruptBaseScrimAlpha = capturedScrim
+                                            interruptBaseChromeAlpha = capturedChrome
+                                            interruptDragX = totalDx
+                                            interruptDragY = totalDy.coerceAtLeast(0f)
+                                            phase = PreviewPhase.InterruptDragging
+                                            isDraggingDown = true
+                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                            change.consume()
+                                        }
+                                    } else {
+                                        interruptDragX += delta.x
+                                        interruptDragY = (interruptDragY + delta.y).coerceAtLeast(0f)
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        change.consume()
+                                    }
+                                } while (event.changes.any { it.pressed })
+                            } finally {
+                                isOpeningPointerDown = false
+                            }
+
+                            if (isDraggingDown) {
+                                val velocityY = velocityTracker.calculateVelocity().y
+                                val releaseRect = currentInterruptRect()
+                                val releaseCorner = (interruptBaseCornerDp + interruptDismissProgress() * 5f)
+                                    .coerceIn(0f, GridThumbnailCornerRadius.value)
+                                val releaseScrim = currentScrimAlpha()
+                                val releaseChrome = currentChromeAlpha()
+                                val shouldDismiss = interruptDragY > dismissThresholdPx ||
+                                    (velocityY > 1100f && interruptDragY > velocityDismissDragMinPx)
+
+                                if (shouldDismiss) {
+                                    startClosing(
+                                        targetPhoto = heroPhoto,
+                                        startRect = releaseRect,
+                                        startCornerDp = releaseCorner,
+                                        startScrimAlpha = releaseScrim,
+                                        startChromeAlpha = releaseChrome
+                                    )
+                                } else {
+                                    val resolvedSize = if (viewportSize.width > 0 && viewportSize.height > 0) {
+                                        viewportSize
+                                    } else {
+                                        boundsRegistry.rootSize
+                                    }
+                                    val targetRect = computePreviewTargetRect(
+                                        viewportSize = resolvedSize,
+                                        photoAspectRatio = resolvePhotoAspectRatio(heroPhoto),
+                                        verticalOffsetPx = verticalOffsetPx
+                                    )
+                                    launchOpeningAnimation(
+                                        fromRect = releaseRect,
+                                        toRect = targetRect,
+                                        fromCornerDp = releaseCorner,
+                                        fromScrimAlpha = releaseScrim
+                                    )
+                                }
+                            } else if (openingAnimationFinished && phase == PreviewPhase.Opening) {
+                                phase = PreviewPhase.Settled
+                            }
+                        }
+                    }
             )
         }
 
-        if (isLoading && phase == PreviewPhase.Settled && !isDraggingToDismiss) {
+        if (shouldPlay && (isLoading || (previewVideoPath != null && !isPlayerReady)) && phase == PreviewPhase.Settled && !isDraggingToDismiss) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
@@ -741,7 +933,7 @@ internal fun MotionPhotoPreviewScreen(
             interactive = true,
             alphaProvider = { currentChromeAlpha() },
             onTogglePlay = {
-                if (previewVideoPath != null && activePhoto.id == currentPhoto.id) {
+                if (activePhoto.id == currentPhoto.id && (previewVideoPath != null || isLoading)) {
                     togglePlay = !togglePlay
                 }
             },
@@ -1025,7 +1217,9 @@ private fun FlyingHeroPhoto(
     startCornerDp: Float,
     endCornerDp: Float,
     isClosing: Boolean,
-    progressProvider: () -> Float
+    progressProvider: () -> Float,
+    liveRectProvider: (() -> Rect)? = null,
+    liveCornerDpProvider: (() -> Float)? = null
 ) {
     val context = LocalContext.current
     val requestRect = endRect ?: startRect
@@ -1054,9 +1248,9 @@ private fun FlyingHeroPhoto(
                 .fillMaxSize()
                 .layout { measurable, constraints ->
                     val t = progressProvider().coerceIn(0f, 1f)
-                    val cornerDp = lerpFloat(startCornerDp, endCornerDp, t)
+                    val cornerDp = liveCornerDpProvider?.invoke() ?: lerpFloat(startCornerDp, endCornerDp, t)
                     val fallbackRect = startRect ?: endRect ?: Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
-                    val rect = if (startRect != null && endRect != null) {
+                    val rect = liveRectProvider?.invoke() ?: if (startRect != null && endRect != null) {
                         lerpRect(startRect, endRect, t)
                     } else {
                         fallbackRect
@@ -1070,7 +1264,7 @@ private fun FlyingHeroPhoto(
                             x = rect.left.roundToInt(),
                             y = rect.top.roundToInt()
                         ) {
-                            if (startRect == null || endRect == null) {
+                            if (liveRectProvider == null && (startRect == null || endRect == null)) {
                                 val fadeFactor = if (isClosing) (1f - t) else t
                                 alpha = fadeFactor.coerceIn(0f, 1f)
                                 val fallbackScale = if (isClosing) lerpFloat(1f, 0.85f, t) else lerpFloat(0.85f, 1f, t)

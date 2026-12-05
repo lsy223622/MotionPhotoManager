@@ -127,6 +127,11 @@ class MotionPhotoRepository(private val context: Context) {
 
     suspend fun preparePreviewVideo(photo: MotionPhoto): String? = withContext(Dispatchers.IO) {
         try {
+            val previewFile = File(context.cacheDir, "preview_${photo.id}.mp4")
+            if (previewFile.exists() && previewFile.length() > 0L) {
+                return@withContext previewFile.absolutePath
+            }
+
             val contentResolver = context.contentResolver
             val resolvedVideoOffset = if (photo.videoOffset > 0L) photo.videoOffset else findVideoOffset(photo.uri)
             if (resolvedVideoOffset <= 0L) return@withContext null
@@ -141,7 +146,6 @@ class MotionPhotoRepository(private val context: Context) {
             val imageLength = totalLength - resolvedVideoOffset
             if (imageLength <= 0L) return@withContext null
 
-            val previewFile = File(context.cacheDir, "preview_${photo.id}.mp4")
             contentResolver.openInputStream(photo.uri)?.use { input ->
                 if (!skipFully(input, imageLength)) return@withContext null
                 previewFile.outputStream().use { output ->
