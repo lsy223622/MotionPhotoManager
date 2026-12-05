@@ -11,11 +11,13 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.AndroidEmbeddedExternalSurface
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -77,6 +80,7 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.ui.components.CircleCheckState
 import com.lsy223622.motionphotomanager.ui.components.CircularSelectionCheckbox
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
@@ -132,14 +136,27 @@ internal fun MotionPhotoPreviewScreen(
         }
     }
 
-    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var viewportSize by remember { mutableStateOf(boundsRegistry.rootSize) }
     var phase by remember { mutableStateOf(PreviewPhase.Opening) }
-    var openingStarted by remember { mutableStateOf(false) }
     val transitionProgress = remember { Animatable(0f) }
 
     var heroPhoto by remember { mutableStateOf(photo) }
-    var heroStartRect by remember { mutableStateOf<Rect?>(null) }
-    var heroEndRect by remember { mutableStateOf<Rect?>(null) }
+    var heroStartRect by remember {
+        mutableStateOf(boundsRegistry.getBounds(photo.id))
+    }
+    var heroEndRect by remember {
+        mutableStateOf(
+            if (boundsRegistry.rootSize.width > 0 && boundsRegistry.rootSize.height > 0) {
+                computePreviewTargetRect(
+                    viewportSize = boundsRegistry.rootSize,
+                    photoAspectRatio = resolvePhotoAspectRatio(photo),
+                    verticalOffsetPx = verticalOffsetPx
+                )
+            } else {
+                null
+            }
+        )
+    }
     var heroStartCornerDp by remember { mutableFloatStateOf(GridThumbnailCornerRadius.value) }
     var heroEndCornerDp by remember { mutableFloatStateOf(0f) }
     var heroStartScrimAlpha by remember { mutableFloatStateOf(0f) }
@@ -223,23 +240,30 @@ internal fun MotionPhotoPreviewScreen(
         }
     }
 
-    LaunchedEffect(viewportSize) {
-        if (!openingStarted && viewportSize.width > 0 && viewportSize.height > 0) {
-            openingStarted = true
-            val targetRect = computePreviewTargetRect(
-                viewportSize = viewportSize,
-                photoAspectRatio = resolvePhotoAspectRatio(photo),
-                verticalOffsetPx = verticalOffsetPx
-            )
-            heroPhoto = photo
+    LaunchedEffect(Unit) {
+        val resolvedSize = if (viewportSize.width > 0 && viewportSize.height > 0) {
+            viewportSize
+        } else {
+            snapshotFlow { viewportSize }.first { it.width > 0 && it.height > 0 }
+        }
+        val targetRect = computePreviewTargetRect(
+            viewportSize = resolvedSize,
+            photoAspectRatio = resolvePhotoAspectRatio(photo),
+            verticalOffsetPx = verticalOffsetPx
+        )
+        heroPhoto = photo
+        if (heroStartRect == null) {
             heroStartRect = boundsRegistry.getBounds(photo.id)
-            heroEndRect = targetRect
-            heroStartCornerDp = GridThumbnailCornerRadius.value
-            heroEndCornerDp = 0f
-            heroStartScrimAlpha = 0f
-            heroEndScrimAlpha = 1f
-            transitionProgress.snapTo(0f)
+        }
+        heroEndRect = targetRect
+        heroStartCornerDp = GridThumbnailCornerRadius.value
+        heroEndCornerDp = 0f
+        heroStartScrimAlpha = 0f
+        heroEndScrimAlpha = 1f
+        transitionProgress.snapTo(0f)
+        try {
             transitionProgress.animateTo(1f, previewSpring())
+        } finally {
             if (phase == PreviewPhase.Opening) {
                 phase = PreviewPhase.Settled
             }
@@ -403,6 +427,11 @@ internal fun MotionPhotoPreviewScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
                 .drawBehind {
                     drawRect(color = Color.Black, alpha = currentScrimAlpha())
                 }
@@ -813,54 +842,64 @@ private fun FlyingHeroPhoto(
     progressProvider: () -> Float
 ) {
     val context = LocalContext.current
-    val imageRequest = remember(photo.uri, photo.id) {
+    val requestRect = endRect ?: startRect
+    val requestWidth = requestRect?.width?.roundToInt()?.coerceAtLeast(1)
+    val requestHeight = requestRect?.height?.roundToInt()?.coerceAtLeast(1)
+    val imageRequest = remember(photo.uri, photo.id, requestWidth, requestHeight) {
         ImageRequest.Builder(context)
             .data(photo.uri)
             .memoryCacheKey("photo_cache_${photo.id}")
             .placeholderMemoryCacheKey("photo_cache_${photo.id}")
             .crossfade(false)
+            .apply {
+                if (requestWidth != null && requestHeight != null) {
+                    size(requestWidth, requestHeight)
+                }
+            }
             .build()
     }
 
-    AsyncImage(
-        model = imageRequest,
-        contentDescription = photo.name,
-        contentScale = ContentScale.Crop,
-        modifier = Modifier
-            .fillMaxSize()
-            .layout { measurable, constraints ->
-                val t = progressProvider().coerceIn(0f, 1f)
-                val cornerDp = lerpFloat(startCornerDp, endCornerDp, t)
-                val fallbackRect = startRect ?: endRect ?: Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
-                val rect = if (startRect != null && endRect != null) {
-                    lerpRect(startRect, endRect, t)
-                } else {
-                    fallbackRect
-                }
-                val targetWidth = rect.width.roundToInt().coerceAtLeast(1)
-                val targetHeight = rect.height.roundToInt().coerceAtLeast(1)
-                val placeable = measurable.measure(Constraints.fixed(targetWidth, targetHeight))
+    Box(modifier = Modifier.fillMaxSize()) {
+        AsyncImage(
+            model = imageRequest,
+            contentDescription = photo.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .layout { measurable, constraints ->
+                    val t = progressProvider().coerceIn(0f, 1f)
+                    val cornerDp = lerpFloat(startCornerDp, endCornerDp, t)
+                    val fallbackRect = startRect ?: endRect ?: Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+                    val rect = if (startRect != null && endRect != null) {
+                        lerpRect(startRect, endRect, t)
+                    } else {
+                        fallbackRect
+                    }
+                    val targetWidth = rect.width.roundToInt().coerceAtLeast(1)
+                    val targetHeight = rect.height.roundToInt().coerceAtLeast(1)
+                    val placeable = measurable.measure(Constraints.fixed(targetWidth, targetHeight))
 
-                layout(constraints.maxWidth, constraints.maxHeight) {
-                    placeable.placeWithLayer(
-                        x = rect.left.roundToInt(),
-                        y = rect.top.roundToInt()
-                    ) {
-                        if (startRect == null || endRect == null) {
-                            val fadeFactor = if (isClosing) (1f - t) else t
-                            alpha = fadeFactor.coerceIn(0f, 1f)
-                            val fallbackScale = if (isClosing) lerpFloat(1f, 0.85f, t) else lerpFloat(0.85f, 1f, t)
-                            scaleX = fallbackScale
-                            scaleY = fallbackScale
-                        }
-                        if (cornerDp > 0.1f) {
-                            shape = ContinuousRoundedRectangle(cornerDp.dp)
-                            clip = true
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        placeable.placeWithLayer(
+                            x = rect.left.roundToInt(),
+                            y = rect.top.roundToInt()
+                        ) {
+                            if (startRect == null || endRect == null) {
+                                val fadeFactor = if (isClosing) (1f - t) else t
+                                alpha = fadeFactor.coerceIn(0f, 1f)
+                                val fallbackScale = if (isClosing) lerpFloat(1f, 0.85f, t) else lerpFloat(0.85f, 1f, t)
+                                scaleX = fallbackScale
+                                scaleY = fallbackScale
+                            }
+                            if (cornerDp > 0.1f) {
+                                shape = ContinuousRoundedRectangle(cornerDp.dp)
+                                clip = true
+                            }
                         }
                     }
                 }
-            }
-    )
+        )
+    }
 }
 
 private fun resolvePhotoAspectRatio(photo: MotionPhoto): Float {

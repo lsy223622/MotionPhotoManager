@@ -23,11 +23,14 @@ internal fun previewSpring() = spring<Float>(
 @Stable
 internal class PhotoBoundsRegistry {
     private var rootOrigin: Offset = Offset.Zero
+    var rootSize: IntSize = IntSize.Zero
+        private set
     private val boundsByPhotoId = HashMap<Long, Rect>()
 
     fun updateRootCoordinates(coords: LayoutCoordinates) {
         if (coords.isAttached) {
             rootOrigin = coords.positionInRoot()
+            rootSize = coords.size
         }
     }
 
