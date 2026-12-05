@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,13 +109,17 @@ fun BottomFloatingConsole(
     onStopProcessing: () -> Unit,
     onSetConfirming: (Boolean) -> Unit,
     onPreviewPhoto: (MotionPhoto) -> Unit,
+    isImmersiveInPreview: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val isSelecting = uiState.selectedIds.isNotEmpty() && !uiState.isProcessing
     val showExpandedConsole = isSelecting || uiState.isProcessing
-    val isInPreview = uiState.previewPhoto != null
-    val isHiddenInPreview = isInPreview && !showExpandedConsole
+    val previewPhotoId = uiState.previewPhoto?.id
+    val isInPreview = previewPhotoId != null
+    val isHiddenInPreview = isInPreview && (!showExpandedConsole || isImmersiveInPreview)
     val isFilmstripMode = isInPreview && showExpandedConsole
+    val density = LocalDensity.current
+    val thumbItemWidthPx = with(density) { 44.dp.roundToPx() }
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val morphSpringDp = spring<Dp>(
         dampingRatio = Spring.DampingRatioNoBouncy,
@@ -372,21 +377,20 @@ fun BottomFloatingConsole(
         }
     }
 
-    LaunchedEffect(uiState.previewPhoto?.id, renderedDisplayPhotos) {
-        val previewId = uiState.previewPhoto?.id ?: return@LaunchedEffect
+    LaunchedEffect(previewPhotoId, renderedDisplayPhotos) {
+        val previewId = previewPhotoId ?: return@LaunchedEffect
         val targetIndex = renderedDisplayPhotos.indexOfFirst { it.id == previewId }
         if (targetIndex < 0) return@LaunchedEffect
 
         withFrameNanos { }
         val layoutInfo = thumbnailListState.layoutInfo
-        val targetItemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
-        val isFullyVisible = targetItemInfo != null &&
-            targetItemInfo.offset >= layoutInfo.viewportStartOffset &&
-            targetItemInfo.offset + targetItemInfo.size <= layoutInfo.viewportEndOffset
-
-        if (!isFullyVisible) {
-            thumbnailListState.animateScrollToItem(index = targetIndex)
+        val viewportWidth = layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset
+        val centerOffset = if (viewportWidth > 0) {
+            -((viewportWidth - thumbItemWidthPx) / 2).coerceAtLeast(0)
+        } else {
+            0
         }
+        thumbnailListState.animateScrollToItem(index = targetIndex, scrollOffset = centerOffset)
     }
 
     Surface(
@@ -515,7 +519,25 @@ fun BottomFloatingConsole(
                                         }
                                         val shape = ContinuousRoundedRectangle(8.dp)
                                         val isHighlighted = photo.id == highlightedPhotoId
-                                        val isActivePreviewThumb = isInPreview && photo.id == uiState.previewPhoto?.id
+                                        val isActivePreviewThumb = isInPreview && photo.id == previewPhotoId
+                                        val activeBorderAlpha by animateFloatAsState(
+                                            targetValue = if (isActivePreviewThumb) 1f else 0f,
+                                            animationSpec = tween(durationMillis = 200),
+                                            label = "ActivePreviewBorderAlpha"
+                                        )
+                                        val thumbScale by animateFloatAsState(
+                                            targetValue = if (isFilmstripMode && !isActivePreviewThumb) 0.93f else 1f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            ),
+                                            label = "ActivePreviewThumbScale"
+                                        )
+                                        val thumbAlpha by animateFloatAsState(
+                                            targetValue = if (isFilmstripMode && !isActivePreviewThumb) 0.78f else 1f,
+                                            animationSpec = tween(durationMillis = 200),
+                                            label = "ActivePreviewThumbAlpha"
+                                        )
                                         Box(
                                             modifier = Modifier
                                                 .animateItem(
@@ -533,15 +555,24 @@ fun BottomFloatingConsole(
                                             Box(
                                                 modifier = Modifier
                                                     .size(44.dp)
+                                                    .graphicsLayer {
+                                                        scaleX = thumbScale
+                                                        scaleY = thumbScale
+                                                        alpha = thumbAlpha
+                                                    }
                                                     .clip(shape)
                                                     .then(
-                                                        if (isActivePreviewThumb) {
-                                                            Modifier.border(2.dp, Color.White, shape)
+                                                        if (activeBorderAlpha > 0.01f) {
+                                                            Modifier.border(
+                                                                2.dp,
+                                                                Color.White.copy(alpha = activeBorderAlpha),
+                                                                shape
+                                                            )
                                                         } else {
                                                             Modifier
                                                         }
                                                     )
-                                                    .clickable { onPreviewPhoto(photo) }
+                                                    .clickable(enabled = !isHiddenInPreview) { onPreviewPhoto(photo) }
                                             ) {
                                                 AsyncImage(
                                                     model = imageRequest,

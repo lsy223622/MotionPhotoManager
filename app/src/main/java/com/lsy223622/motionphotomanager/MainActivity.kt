@@ -163,6 +163,14 @@ class MainActivity : ComponentActivity() {
                 }
                 var closingFlight by remember { mutableStateOf<ClosingPhotoFlight?>(null) }
                 var openOverride by remember { mutableStateOf<FlightLiveState?>(null) }
+                var isPreviewImmersive by remember { mutableStateOf(false) }
+                var isPreviewMuted by remember { mutableStateOf(true) }
+
+                LaunchedEffect(uiState.previewPhoto == null) {
+                    if (uiState.previewPhoto == null) {
+                        isPreviewImmersive = false
+                    }
+                }
 
                 fun openPhotoPreview(photo: MotionPhoto) {
                     val activeClosing = closingFlight
@@ -272,14 +280,19 @@ class MainActivity : ComponentActivity() {
                             initialStartRect = openOverride?.currentRect,
                             initialStartCornerDp = openOverride?.currentCornerDp ?: GridThumbnailCornerRadius.value,
                             initialStartScrimAlpha = openOverride?.currentScrimAlpha ?: 0f,
+                            isImmersive = isPreviewImmersive,
+                            isMuted = isPreviewMuted,
                             onPrepareVideo = { viewModel.preparePreviewVideo(it) },
                             onStartClosing = { flight ->
+                                isPreviewImmersive = false
                                 closingFlight = flight
                                 openOverride = null
                                 viewModel.closePreview()
                             },
                             onToggleSelection = { viewModel.toggleSelection(it) },
-                            onPhotoChanged = { viewModel.openPreview(it) }
+                            onPhotoChanged = { viewModel.openPreview(it) },
+                            onToggleImmersive = { isPreviewImmersive = !isPreviewImmersive },
+                            onToggleMute = { isPreviewMuted = !isPreviewMuted }
                         )
                     }
 
@@ -289,6 +302,7 @@ class MainActivity : ComponentActivity() {
                         onStopProcessing = { viewModel.requestStopProcessing() },
                         onSetConfirming = { viewModel.setConfirming(it) },
                         onPreviewPhoto = { openPhotoPreview(it) },
+                        isImmersiveInPreview = isPreviewImmersive,
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }

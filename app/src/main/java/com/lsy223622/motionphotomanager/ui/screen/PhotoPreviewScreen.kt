@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.AndroidEmbeddedExternalSurface
@@ -79,6 +80,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -87,6 +90,7 @@ import com.lsy223622.motionphotomanager.ui.components.CircleCheckState
 import com.lsy223622.motionphotomanager.ui.components.CircularSelectionCheckbox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -118,10 +122,14 @@ internal fun MotionPhotoPreviewScreen(
     initialStartRect: Rect? = null,
     initialStartCornerDp: Float = GridThumbnailCornerRadius.value,
     initialStartScrimAlpha: Float = 0f,
+    isImmersive: Boolean = false,
+    isMuted: Boolean = true,
     onPrepareVideo: (MotionPhoto) -> Unit,
     onStartClosing: (ClosingPhotoFlight) -> Unit,
     onToggleSelection: (Long) -> Unit,
-    onPhotoChanged: (MotionPhoto) -> Unit
+    onPhotoChanged: (MotionPhoto) -> Unit,
+    onToggleImmersive: () -> Unit = {},
+    onToggleMute: () -> Unit = {}
 ) {
     val photo = currentPhoto ?: return
     if (photos.isEmpty()) return
@@ -138,11 +146,22 @@ internal fun MotionPhotoPreviewScreen(
     val scope = rememberCoroutineScope()
 
     DisposableEffect(Unit) {
+        insetsController.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         insetsController.isAppearanceLightStatusBars = false
         insetsController.isAppearanceLightNavigationBars = false
         onDispose {
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
             insetsController.isAppearanceLightStatusBars = !darkTheme
             insetsController.isAppearanceLightNavigationBars = !darkTheme
+        }
+    }
+
+    LaunchedEffect(isImmersive) {
+        if (isImmersive) {
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
@@ -194,10 +213,12 @@ internal fun MotionPhotoPreviewScreen(
 
     var togglePlay by remember(currentPhoto.id) { mutableStateOf(false) }
     var pressPlay by remember(currentPhoto.id) { mutableStateOf(false) }
-    var isMuted by remember(currentPhoto.id) { mutableStateOf(true) }
     var isPlayerReady by remember(currentPhoto.id) { mutableStateOf(false) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var activeSurface by remember(currentPhoto.id) { mutableStateOf<Surface?>(null) }
+    var hasRenderedVideoFrame by remember(currentPhoto.id, previewVideoPath, activeSurface) {
+        mutableStateOf(false)
+    }
     val shouldPlay = togglePlay || pressPlay
 
     var isDraggingToDismiss by remember(currentPhoto.id) { mutableStateOf(false) }
@@ -255,12 +276,19 @@ internal fun MotionPhotoPreviewScreen(
         }
     }
 
+    val immersiveChromeAlpha by animateFloatAsState(
+        targetValue = if (isImmersive) 0f else 1f,
+        animationSpec = tween(durationMillis = 200),
+        label = "ImmersiveChromeAlpha"
+    )
+
     fun currentChromeAlpha(): Float {
-        return when (phase) {
+        val base = when (phase) {
             PreviewPhase.Opening -> transitionProgress.value.coerceIn(0f, 1f)
             PreviewPhase.InterruptDragging -> (interruptBaseChromeAlpha * (1f - interruptDismissProgress() * 2.5f)).coerceIn(0f, 1f)
             PreviewPhase.Settled -> (1f - dismissProgress() * 2.5f).coerceIn(0f, 1f)
         }
+        return (base * immersiveChromeAlpha).coerceIn(0f, 1f)
     }
 
     fun startClosing(
@@ -276,6 +304,7 @@ internal fun MotionPhotoPreviewScreen(
         pressPlay = false
         isDraggingToDismiss = false
         isOpeningPointerDown = false
+        insetsController.show(WindowInsetsCompat.Type.systemBars())
         insetsController.isAppearanceLightStatusBars = !darkTheme
         insetsController.isAppearanceLightNavigationBars = !darkTheme
 
@@ -376,16 +405,18 @@ internal fun MotionPhotoPreviewScreen(
 
     val activePhoto = photos.getOrNull(pagerState.currentPage) ?: currentPhoto
     val isSelected = selectedIds.contains(activePhoto.id)
-    val canShowVideo = phase == PreviewPhase.Settled &&
+    val shouldRunPlayer = phase == PreviewPhase.Settled &&
         shouldPlay &&
         isPlayerReady &&
         !isDraggingToDismiss
+    val canRevealVideo = shouldRunPlayer && hasRenderedVideoFrame
 
     DisposableEffect(photo.id, previewVideoPath, activeSurface) {
         val surface = activeSurface
         val videoPath = previewVideoPath
         if (surface == null || videoPath == null) {
             isPlayerReady = false
+            hasRenderedVideoFrame = false
             mediaPlayerRef = null
             return@DisposableEffect onDispose {}
         }
@@ -393,22 +424,30 @@ internal fun MotionPhotoPreviewScreen(
         val player = MediaPlayer()
         mediaPlayerRef = player
         isPlayerReady = false
+        hasRenderedVideoFrame = false
 
         runCatching {
             player.setDataSource(videoPath)
             player.setSurface(surface)
             player.isLooping = true
+            player.setOnInfoListener { _, what, _ ->
+                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                    hasRenderedVideoFrame = true
+                }
+                false
+            }
             player.setOnPreparedListener { preparedPlayer ->
                 isPlayerReady = true
                 val volume = if (isMuted) 0f else 1f
                 runCatching { preparedPlayer.setVolume(volume, volume) }
-                if (canShowVideo) {
+                if (shouldRunPlayer) {
                     runCatching { preparedPlayer.start() }
                 }
             }
             player.prepareAsync()
         }.onFailure {
             isPlayerReady = false
+            hasRenderedVideoFrame = false
             runCatching { player.release() }
             if (mediaPlayerRef === player) {
                 mediaPlayerRef = null
@@ -417,6 +456,7 @@ internal fun MotionPhotoPreviewScreen(
 
         onDispose {
             isPlayerReady = false
+            hasRenderedVideoFrame = false
             if (mediaPlayerRef === player) {
                 mediaPlayerRef = null
             }
@@ -428,9 +468,9 @@ internal fun MotionPhotoPreviewScreen(
         }
     }
 
-    LaunchedEffect(canShowVideo) {
+    LaunchedEffect(shouldRunPlayer) {
         val player = mediaPlayerRef ?: return@LaunchedEffect
-        if (canShowVideo) {
+        if (shouldRunPlayer) {
             if (!player.isPlaying) {
                 runCatching { player.start() }
             }
@@ -441,6 +481,13 @@ internal fun MotionPhotoPreviewScreen(
                     player.seekTo(0)
                 }
             }
+        }
+    }
+
+    LaunchedEffect(shouldRunPlayer, hasRenderedVideoFrame) {
+        if (shouldRunPlayer && !hasRenderedVideoFrame) {
+            delay(250L)
+            hasRenderedVideoFrame = true
         }
     }
 
@@ -727,7 +774,13 @@ internal fun MotionPhotoPreviewScreen(
                         }
                     }
                     .pointerInput(isActivePage, previewVideoPath) {
+                        var suppressNextTap = false
                         detectTapGestures(
+                            onTap = {
+                                if (!suppressNextTap && phase == PreviewPhase.Settled && !isDraggingToDismiss) {
+                                    onToggleImmersive()
+                                }
+                            },
                             onDoubleTap = { tapOffset ->
                                 coroutineScope.launch {
                                     val zoomSpring = spring<Float>(
@@ -772,12 +825,14 @@ internal fun MotionPhotoPreviewScreen(
                                 }
                             },
                             onPress = {
+                                suppressNextTap = false
                                 if (isActivePage && (previewVideoPath != null || isLoading)) {
                                     val releasedBeforeThreshold = withTimeoutOrNull(180L) {
                                         tryAwaitRelease()
                                     } != null
 
                                     if (!releasedBeforeThreshold && !isDraggingToDismiss) {
+                                        suppressNextTap = true
                                         try {
                                             pressPlay = true
                                             tryAwaitRelease()
@@ -801,12 +856,20 @@ internal fun MotionPhotoPreviewScreen(
                         modifier = dragTransformModifier,
                         contentAlignment = Alignment.Center
                     ) {
+                        PreviewStaticImage(
+                            photo = pagePhoto,
+                            photoAspectRatio = photoAspectRatio,
+                            modifier = Modifier
+                                .then(visualModifier)
+                                .alpha(if (isActivePage && canRevealVideo) 0f else 1f)
+                        )
+
                         if (isActivePage && previewVideoPath != null) {
                             AndroidEmbeddedExternalSurface(
                                 modifier = Modifier
                                     .then(visualModifier)
                                     .aspectRatio(photoAspectRatio)
-                                    .alpha(if (canShowVideo) 1f else 0f),
+                                    .alpha(if (canRevealVideo) 1f else 0f),
                                 isOpaque = false
                             ) {
                                 onSurface { surface, _, _ ->
@@ -819,14 +882,6 @@ internal fun MotionPhotoPreviewScreen(
                                 }
                             }
                         }
-
-                        PreviewStaticImage(
-                            photo = pagePhoto,
-                            photoAspectRatio = photoAspectRatio,
-                            modifier = Modifier
-                                .then(visualModifier)
-                                .alpha(if (isActivePage && canShowVideo) 0f else 1f)
-                        )
                     }
 
                     Box(
@@ -981,7 +1036,7 @@ internal fun MotionPhotoPreviewScreen(
             }
         }
 
-        val controlsEnabled = phase == PreviewPhase.Settled && !isDraggingToDismiss
+        val controlsEnabled = phase == PreviewPhase.Settled && !isDraggingToDismiss && !isImmersive
         PreviewTopBar(
             photoName = activePhoto.name,
             pageIndicator = "${pagerState.currentPage + 1} / ${photos.size}",
@@ -989,14 +1044,14 @@ internal fun MotionPhotoPreviewScreen(
             isMuted = isMuted,
             isSelected = isSelected,
             controlsEnabled = controlsEnabled,
-            interactive = true,
+            interactive = !isImmersive,
             alphaProvider = { currentChromeAlpha() },
             onTogglePlay = {
                 if (activePhoto.id == currentPhoto.id && (previewVideoPath != null || isLoading)) {
                     togglePlay = !togglePlay
                 }
             },
-            onToggleMute = { isMuted = !isMuted },
+            onToggleMute = onToggleMute,
             onToggleSelection = { onToggleSelection(activePhoto.id) },
             modifier = Modifier.align(Alignment.TopCenter)
         )
