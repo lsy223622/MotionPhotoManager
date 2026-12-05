@@ -11,18 +11,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -87,11 +78,9 @@ import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.ui.MotionPhotoViewModel
 import com.lsy223622.motionphotomanager.ui.components.BottomFloatingConsole
-import com.lsy223622.motionphotomanager.ui.screen.GridThumbnailCornerRadius
 import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoGrid
 import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoPreviewScreen
-import com.lsy223622.motionphotomanager.ui.screen.PREVIEW_FADE_IN_DURATION_MS
-import com.lsy223622.motionphotomanager.ui.screen.PREVIEW_FADE_OUT_DURATION_MS
+import com.lsy223622.motionphotomanager.ui.screen.PhotoBoundsRegistry
 import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByTimestampDesc
 import com.lsy223622.motionphotomanager.ui.theme.MotionPhotoManagerTheme
 import android.graphics.Color as AndroidColor
@@ -101,7 +90,7 @@ private val FloatingConsoleExpandedHeight = 140.dp
 private val PhotoGridBottomClearance = FloatingConsoleBottomPadding + FloatingConsoleExpandedHeight + 12.dp
 
 class MainActivity : ComponentActivity() {
-    @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
+    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -163,129 +152,92 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                Box(modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surface)
+                val boundsRegistry = remember { PhotoBoundsRegistry() }
+                val gridScrollState = rememberLazyListState()
+                val orderedPhotos = remember(uiState.photos) {
+                    sortPhotosByTimestampDesc(uiState.photos)
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .onGloballyPositioned { boundsRegistry.updateRootCoordinates(it) }
                 ) {
-                    SharedTransitionLayout {
-                        var lastPreviewPhoto by remember { mutableStateOf<MotionPhoto?>(null) }
-                        val gridScrollState = rememberLazyListState()
-                        val orderedPhotos = remember(uiState.photos) {
-                            sortPhotosByTimestampDesc(uiState.photos)
-                        }
-                        if (uiState.previewPhoto != null) {
-                            lastPreviewPhoto = uiState.previewPhoto
-                        }
-
-                        val previewTransition = updateTransition(
-                            targetState = uiState.previewPhoto != null,
-                            label = "PreviewTransition"
-                        )
-                        val sharedCornerRadius by previewTransition.animateDp(
-                            transitionSpec = {
-                                spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            },
-                            label = "SharedPhotoCornerRadius"
-                        ) { isPreview ->
-                            if (isPreview) 0.dp else GridThumbnailCornerRadius
-                        }
-
-                        Scaffold(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(if (uiState.isProcessing) Modifier.blur(10.dp) else Modifier),
-                            containerColor = Color.Transparent,
-                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                            topBar = {
-                                HomeTopBar(
-                                    photoCount = uiState.photos.size,
-                                    isInitialScanLoading = uiState.isLoading && uiState.photos.isEmpty(),
-                                    selectedMode = uiState.processingMode,
-                                    deleteOriginalAfterProcessing = uiState.deleteOriginalAfterProcessing,
-                                    onModeSelected = { viewModel.setProcessingMode(it) },
-                                    onDeleteOriginalChanged = {
-                                        viewModel.setDeleteOriginalAfterProcessing(it)
-                                    }
-                                )
-                            }
-                        ) { innerPadding ->
-                            if (uiState.photos.isEmpty() && !uiState.isLoading) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(innerPadding),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(stringResource(R.string.no_motion_photos_found), color = Color.Gray)
+                    Scaffold(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (uiState.isProcessing) Modifier.blur(10.dp) else Modifier),
+                        containerColor = Color.Transparent,
+                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                        topBar = {
+                            HomeTopBar(
+                                photoCount = uiState.photos.size,
+                                isInitialScanLoading = uiState.isLoading && uiState.photos.isEmpty(),
+                                selectedMode = uiState.processingMode,
+                                deleteOriginalAfterProcessing = uiState.deleteOriginalAfterProcessing,
+                                onModeSelected = { viewModel.setProcessingMode(it) },
+                                onDeleteOriginalChanged = {
+                                    viewModel.setDeleteOriginalAfterProcessing(it)
                                 }
-                            } else {
-                                MotionPhotoGrid(
-                                    photos = orderedPhotos,
-                                    selectedIds = uiState.selectedIds,
-                                    activePreviewPhotoId = uiState.previewPhoto?.id,
-                                    sharedCornerRadius = sharedCornerRadius,
-                                    isRefreshing = uiState.isLoading && uiState.photos.isNotEmpty(),
-                                    onRefresh = { viewModel.loadPhotos() },
-                                    onToggleSelection = { viewModel.toggleSelection(it) },
-                                    onToggleDaySelection = { viewModel.toggleSelectionForIds(it) },
-                                    onPreviewPhoto = { viewModel.openPreview(it) },
-                                    sharedTransitionScope = this@SharedTransitionLayout,
-                                    scrollState = gridScrollState,
-                                    bottomContentPadding = PhotoGridBottomClearance,
-                                    modifier = Modifier.padding(innerPadding)
-                                )
-                            }
-
-                            if (uiState.isLoading && uiState.photos.isEmpty()) {
-                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator()
-                                }
-                            }
+                            )
                         }
-
-                        if (uiState.isProcessing) {
+                    ) { innerPadding ->
+                        if (uiState.photos.isEmpty() && !uiState.isLoading) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.3f))
-                                    .clickable(enabled = false) {}
+                                    .padding(innerPadding),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(stringResource(R.string.no_motion_photos_found), color = Color.Gray)
+                            }
+                        } else {
+                            MotionPhotoGrid(
+                                photos = orderedPhotos,
+                                selectedIds = uiState.selectedIds,
+                                activePreviewPhotoId = uiState.previewPhoto?.id,
+                                boundsRegistry = boundsRegistry,
+                                isRefreshing = uiState.isLoading && uiState.photos.isNotEmpty(),
+                                onRefresh = { viewModel.loadPhotos() },
+                                onToggleSelection = { viewModel.toggleSelection(it) },
+                                onToggleDaySelection = { viewModel.toggleSelectionForIds(it) },
+                                onPreviewPhoto = { viewModel.openPreview(it) },
+                                scrollState = gridScrollState,
+                                bottomContentPadding = PhotoGridBottomClearance,
+                                modifier = Modifier.padding(innerPadding)
                             )
                         }
 
-                        previewTransition.AnimatedVisibility(
-                            visible = { it },
-                            enter = fadeIn(
-                                animationSpec = tween(
-                                    durationMillis = PREVIEW_FADE_IN_DURATION_MS,
-                                    easing = FastOutSlowInEasing
-                                )
-                            ),
-                            exit = fadeOut(
-                                animationSpec = tween(
-                                    durationMillis = PREVIEW_FADE_OUT_DURATION_MS,
-                                    easing = FastOutSlowInEasing
-                                )
-                            )
-                        ) {
-                            lastPreviewPhoto?.let { photo ->
-                                MotionPhotoPreviewScreen(
-                                    photos = orderedPhotos,
-                                    currentPhoto = photo,
-                                    selectedIds = uiState.selectedIds,
-                                    previewVideoPath = uiState.previewVideoPath,
-                                    isLoading = uiState.isPreviewLoading,
-                                    sharedCornerRadius = sharedCornerRadius,
-                                    onDismiss = { viewModel.closePreview() },
-                                    onToggleSelection = { viewModel.toggleSelection(it) },
-                                    onPhotoChanged = { viewModel.openPreview(it) },
-                                    sharedTransitionScope = this@SharedTransitionLayout,
-                                    animatedVisibilityScope = this@AnimatedVisibility
-                                )
+                        if (uiState.isLoading && uiState.photos.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
                             }
                         }
+                    }
+
+                    if (uiState.isProcessing) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.3f))
+                                .clickable(enabled = false) {}
+                        )
+                    }
+
+                    uiState.previewPhoto?.let { photo ->
+                        MotionPhotoPreviewScreen(
+                            photos = orderedPhotos,
+                            currentPhoto = photo,
+                            selectedIds = uiState.selectedIds,
+                            previewVideoPath = uiState.previewVideoPath,
+                            isLoading = uiState.isPreviewLoading,
+                            boundsRegistry = boundsRegistry,
+                            onPrepareVideo = { viewModel.preparePreviewVideo(it) },
+                            onDismissComplete = { viewModel.closePreview() },
+                            onToggleSelection = { viewModel.toggleSelection(it) },
+                            onPhotoChanged = { viewModel.openPreview(it) }
+                        )
                     }
 
                     BottomFloatingConsole(

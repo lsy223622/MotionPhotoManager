@@ -1,19 +1,82 @@
 package com.lsy223622.motionphotomanager.ui.screen
 
-import androidx.compose.animation.BoundsTransform
-import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
+import kotlin.math.min
 
-internal const val PREVIEW_FADE_IN_DURATION_MS = 180
-internal const val PREVIEW_FADE_OUT_DURATION_MS = 220
 internal val GridThumbnailCornerRadius = 10.dp
+internal val PreviewVerticalOffset = (-18).dp
 
-@OptIn(ExperimentalSharedTransitionApi::class)
-internal val PhotoSharedBoundsTransform = BoundsTransform { _, _ ->
-    spring(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessMediumLow
+internal fun previewSpring() = spring<Float>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 420f
+)
+
+@Stable
+internal class PhotoBoundsRegistry {
+    private var rootOrigin: Offset = Offset.Zero
+    private val boundsByPhotoId = HashMap<Long, Rect>()
+
+    fun updateRootCoordinates(coords: LayoutCoordinates) {
+        if (coords.isAttached) {
+            rootOrigin = coords.positionInRoot()
+        }
+    }
+
+    fun updateItemCoordinates(photoId: Long, coords: LayoutCoordinates) {
+        if (coords.isAttached) {
+            boundsByPhotoId[photoId] = Rect(
+                offset = coords.positionInRoot() - rootOrigin,
+                size = coords.size.toSize()
+            )
+        }
+    }
+
+    fun removeItem(photoId: Long) {
+        boundsByPhotoId.remove(photoId)
+    }
+
+    fun getBounds(photoId: Long): Rect? = boundsByPhotoId[photoId]
+}
+
+internal fun computePreviewTargetRect(
+    viewportSize: IntSize,
+    photoAspectRatio: Float,
+    verticalOffsetPx: Float
+): Rect {
+    val safeWidth = viewportSize.width.coerceAtLeast(1).toFloat()
+    val safeHeight = viewportSize.height.coerceAtLeast(1).toFloat()
+    val safeAspect = if (photoAspectRatio > 0.01f) photoAspectRatio else 1f
+
+    val widthBasedHeight = safeWidth / safeAspect
+    val targetWidth: Float
+    val targetHeight: Float
+    if (widthBasedHeight <= safeHeight) {
+        targetWidth = safeWidth
+        targetHeight = widthBasedHeight
+    } else {
+        targetHeight = safeHeight
+        targetWidth = safeHeight * safeAspect
+    }
+
+    val left = (safeWidth - targetWidth) / 2f
+    val top = (safeHeight - targetHeight) / 2f + verticalOffsetPx
+    return Rect(left = left, top = top, right = left + targetWidth, bottom = top + targetHeight)
+}
+
+internal fun lerpRect(start: Rect, stop: Rect, fraction: Float): Rect {
+    return Rect(
+        left = start.left + (stop.left - start.left) * fraction,
+        top = start.top + (stop.top - start.top) * fraction,
+        right = start.right + (stop.right - start.right) * fraction,
+        bottom = start.bottom + (stop.bottom - start.bottom) * fraction
     )
 }

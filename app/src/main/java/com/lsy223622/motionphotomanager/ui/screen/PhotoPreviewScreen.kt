@@ -4,19 +4,13 @@ import android.app.Activity
 import android.media.MediaPlayer
 import android.view.Surface
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.EnterExitState
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.AndroidEmbeddedExternalSurface
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -50,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,18 +53,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -84,75 +82,72 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private enum class PreviewPhase {
+    Opening,
+    Settled,
+    Closing
+}
+
+private enum class PreviewDragMode {
+    None,
+    Horizontal,
+    Dismiss,
+    ZoomPan
+}
+
 @Composable
-@OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 internal fun MotionPhotoPreviewScreen(
     photos: List<MotionPhoto>,
     currentPhoto: MotionPhoto?,
     selectedIds: Set<Long>,
     previewVideoPath: String?,
     isLoading: Boolean,
-    sharedCornerRadius: Dp,
-    onDismiss: () -> Unit,
+    boundsRegistry: PhotoBoundsRegistry,
+    onPrepareVideo: (MotionPhoto) -> Unit,
+    onDismissComplete: () -> Unit,
     onToggleSelection: (Long) -> Unit,
-    onPhotoChanged: (MotionPhoto) -> Unit,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope
+    onPhotoChanged: (MotionPhoto) -> Unit
 ) {
     val photo = currentPhoto ?: return
     if (photos.isEmpty()) return
 
-    // 预览页面状态栏颜色控制
     val view = LocalView.current
     val darkTheme = isSystemInDarkTheme()
     val window = remember { (view.context as Activity).window }
     val insetsController = remember { WindowCompat.getInsetsController(window, view) }
-    
-    // 进入预览时设置浅色图标（白色，在黑色背景上可见）
-    LaunchedEffect(Unit) {
+    val density = LocalDensity.current
+    val verticalOffsetPx = with(density) { PreviewVerticalOffset.toPx() }
+    val dismissDistancePx = with(density) { 280.dp.toPx() }
+    val dismissThresholdPx = with(density) { 96.dp.toPx() }
+    val velocityDismissDragMinPx = with(density) { 24.dp.toPx() }
+    val scope = rememberCoroutineScope()
+
+    DisposableEffect(Unit) {
         insetsController.isAppearanceLightStatusBars = false
         insetsController.isAppearanceLightNavigationBars = false
-    }
-    
-    // 监听退出动画：当 AnimatedVisibility 开始退出动画时立即恢复状态栏颜色
-    val isExiting = animatedVisibilityScope.transition.targetState != EnterExitState.Visible
-    LaunchedEffect(isExiting) {
-        if (isExiting) {
-            // 退出动画开始时立即恢复状态栏颜色
+        onDispose {
             insetsController.isAppearanceLightStatusBars = !darkTheme
             insetsController.isAppearanceLightNavigationBars = !darkTheme
         }
     }
 
-    val scrimAlpha by animatedVisibilityScope.transition.animateFloat(
-        transitionSpec = {
-            val duration = if (targetState == EnterExitState.Visible) {
-                PREVIEW_FADE_IN_DURATION_MS
-            } else {
-                PREVIEW_FADE_OUT_DURATION_MS
-            }
-            tween(durationMillis = duration, easing = FastOutSlowInEasing)
-        },
-        label = "PreviewScrimAlpha"
-    ) { state ->
-        if (state == EnterExitState.Visible) 1f else 0f
-    }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var phase by remember { mutableStateOf(PreviewPhase.Opening) }
+    var openingStarted by remember { mutableStateOf(false) }
+    val transitionProgress = remember { Animatable(0f) }
 
-    val chromeAlpha by animatedVisibilityScope.transition.animateFloat(
-        transitionSpec = {
-            val duration = if (targetState == EnterExitState.Visible) {
-                PREVIEW_FADE_IN_DURATION_MS
-            } else {
-                PREVIEW_FADE_OUT_DURATION_MS
-            }
-            tween(durationMillis = duration, easing = FastOutSlowInEasing)
-        },
-        label = "PreviewChromeAlpha"
-    ) { state ->
-        if (state == EnterExitState.Visible) 1f else 0f
-    }
+    var heroPhoto by remember { mutableStateOf(photo) }
+    var heroStartRect by remember { mutableStateOf<Rect?>(null) }
+    var heroEndRect by remember { mutableStateOf<Rect?>(null) }
+    var heroStartCornerDp by remember { mutableFloatStateOf(GridThumbnailCornerRadius.value) }
+    var heroEndCornerDp by remember { mutableFloatStateOf(0f) }
+    var heroStartScrimAlpha by remember { mutableFloatStateOf(0f) }
+    var heroEndScrimAlpha by remember { mutableFloatStateOf(1f) }
 
-    val initialIndex = photos.indexOfFirst { it.id == photo.id }.coerceAtLeast(0)
+    val initialIndex = remember(photos) {
+        photos.indexOfFirst { it.id == photo.id }.coerceAtLeast(0)
+    }
     val pagerState = rememberPagerState(initialPage = initialIndex) { photos.size }
 
     var togglePlay by remember(currentPhoto.id) { mutableStateOf(false) }
@@ -163,28 +158,98 @@ internal fun MotionPhotoPreviewScreen(
     var activeSurface by remember(currentPhoto.id) { mutableStateOf<Surface?>(null) }
     val shouldPlay = togglePlay || pressPlay
 
-    // 监听过渡动画状态
-    val isTransitionRunning = animatedVisibilityScope.transition.isRunning
     var isDraggingToDismiss by remember(currentPhoto.id) { mutableStateOf(false) }
     var isActivePageZoomed by remember(currentPhoto.id) { mutableStateOf(false) }
-    val dragOffsetX = remember(currentPhoto.id) { Animatable(0f) }
-    val dragOffsetY = remember(currentPhoto.id) { Animatable(0f) }
-    val density = LocalDensity.current
-    val dismissDistancePx = with(density) { 260.dp.toPx() }
-    val dismissThresholdPx = with(density) { 100.dp.toPx() }
-    val dismissProgress = if (dragOffsetY.value > 0f) {
-        (dragOffsetY.value / dismissDistancePx).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    val dragScale = 1f - 0.28f * dismissProgress
-    val effectiveScrimAlpha = scrimAlpha * (1f - dismissProgress * 0.85f)
-    val effectiveChromeAlpha = chromeAlpha * (1f - dismissProgress * 2.5f).coerceIn(0f, 1f)
+    var dragOffsetX by remember(currentPhoto.id) { mutableFloatStateOf(0f) }
+    var dragOffsetY by remember(currentPhoto.id) { mutableFloatStateOf(0f) }
 
-    BackHandler(enabled = !isExiting) {
+    var activeZoomScale by remember(currentPhoto.id) { mutableFloatStateOf(1f) }
+    var activeZoomOffsetX by remember(currentPhoto.id) { mutableFloatStateOf(0f) }
+    var activeZoomOffsetY by remember(currentPhoto.id) { mutableFloatStateOf(0f) }
+
+    fun dismissProgress(): Float {
+        return if (dragOffsetY > 0f) {
+            (dragOffsetY / dismissDistancePx).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+    }
+
+    fun currentScrimAlpha(): Float {
+        return when (phase) {
+            PreviewPhase.Opening, PreviewPhase.Closing -> {
+                lerpFloat(heroStartScrimAlpha, heroEndScrimAlpha, transitionProgress.value).coerceIn(0f, 1f)
+            }
+            PreviewPhase.Settled -> {
+                (1f - dismissProgress() * 0.85f).coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    fun currentChromeAlpha(): Float {
+        return when (phase) {
+            PreviewPhase.Opening -> transitionProgress.value.coerceIn(0f, 1f)
+            PreviewPhase.Closing -> (1f - transitionProgress.value * 1.4f).coerceIn(0f, 1f)
+            PreviewPhase.Settled -> (1f - dismissProgress() * 2.5f).coerceIn(0f, 1f)
+        }
+    }
+
+    fun startClosing(
+        targetPhoto: MotionPhoto,
+        startRect: Rect,
+        startCornerDp: Float,
+        startScrimAlpha: Float
+    ) {
+        if (phase == PreviewPhase.Closing) return
         togglePlay = false
+        pressPlay = false
         isDraggingToDismiss = false
-        onDismiss()
+        insetsController.isAppearanceLightStatusBars = !darkTheme
+        insetsController.isAppearanceLightNavigationBars = !darkTheme
+
+        heroPhoto = targetPhoto
+        heroStartRect = startRect
+        heroEndRect = boundsRegistry.getBounds(targetPhoto.id)
+        heroStartCornerDp = startCornerDp
+        heroEndCornerDp = GridThumbnailCornerRadius.value
+        heroStartScrimAlpha = startScrimAlpha
+        heroEndScrimAlpha = 0f
+        phase = PreviewPhase.Closing
+
+        scope.launch {
+            transitionProgress.snapTo(0f)
+            transitionProgress.animateTo(1f, previewSpring())
+            onDismissComplete()
+        }
+    }
+
+    LaunchedEffect(viewportSize) {
+        if (!openingStarted && viewportSize.width > 0 && viewportSize.height > 0) {
+            openingStarted = true
+            val targetRect = computePreviewTargetRect(
+                viewportSize = viewportSize,
+                photoAspectRatio = resolvePhotoAspectRatio(photo),
+                verticalOffsetPx = verticalOffsetPx
+            )
+            heroPhoto = photo
+            heroStartRect = boundsRegistry.getBounds(photo.id)
+            heroEndRect = targetRect
+            heroStartCornerDp = GridThumbnailCornerRadius.value
+            heroEndCornerDp = 0f
+            heroStartScrimAlpha = 0f
+            heroEndScrimAlpha = 1f
+            transitionProgress.snapTo(0f)
+            transitionProgress.animateTo(1f, previewSpring())
+            if (phase == PreviewPhase.Opening) {
+                phase = PreviewPhase.Settled
+            }
+        }
+    }
+
+    LaunchedEffect(phase, pagerState.settledPage, photos) {
+        if (phase != PreviewPhase.Settled) return@LaunchedEffect
+        val settledPhoto = photos.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
+        onPrepareVideo(settledPhoto)
     }
 
     LaunchedEffect(currentPhoto.id, photos) {
@@ -209,7 +274,12 @@ internal fun MotionPhotoPreviewScreen(
         }
     }
 
-    val canShowVideo = shouldPlay && isPlayerReady && !isExiting && !isDraggingToDismiss && !isTransitionRunning
+    val activePhoto = photos.getOrNull(pagerState.currentPage) ?: currentPhoto
+    val isSelected = selectedIds.contains(activePhoto.id)
+    val canShowVideo = phase == PreviewPhase.Settled &&
+        shouldPlay &&
+        isPlayerReady &&
+        !isDraggingToDismiss
 
     DisposableEffect(photo.id, previewVideoPath, activeSurface) {
         val surface = activeSurface
@@ -274,242 +344,335 @@ internal fun MotionPhotoPreviewScreen(
         }
     }
 
-    val activePhoto = photos.getOrNull(pagerState.currentPage) ?: currentPhoto
-    val isSelected = selectedIds.contains(activePhoto.id)
+    BackHandler(enabled = phase != PreviewPhase.Closing) {
+        if (viewportSize.width <= 0 || viewportSize.height <= 0) {
+            onDismissComplete()
+            return@BackHandler
+        }
+        when (phase) {
+            PreviewPhase.Opening -> {
+                val t = transitionProgress.value
+                val start = heroStartRect
+                val end = heroEndRect ?: computePreviewTargetRect(
+                    viewportSize = viewportSize,
+                    photoAspectRatio = resolvePhotoAspectRatio(heroPhoto),
+                    verticalOffsetPx = verticalOffsetPx
+                )
+                val currentRect = if (start != null) lerpRect(start, end, t) else end
+                startClosing(
+                    targetPhoto = heroPhoto,
+                    startRect = currentRect,
+                    startCornerDp = lerpFloat(heroStartCornerDp, heroEndCornerDp, t),
+                    startScrimAlpha = lerpFloat(heroStartScrimAlpha, heroEndScrimAlpha, t)
+                )
+            }
+            PreviewPhase.Settled -> {
+                val baseRect = computePreviewTargetRect(
+                    viewportSize = viewportSize,
+                    photoAspectRatio = resolvePhotoAspectRatio(activePhoto),
+                    verticalOffsetPx = verticalOffsetPx
+                )
+                val progress = dismissProgress()
+                val currentScale = (1f - 0.30f * progress) * activeZoomScale
+                val w = baseRect.width * currentScale
+                val h = baseRect.height * currentScale
+                val cx = baseRect.center.x + dragOffsetX + activeZoomOffsetX
+                val cy = baseRect.center.y + dragOffsetY + activeZoomOffsetY
+                val currentRect = Rect(
+                    left = cx - w / 2f,
+                    top = cy - h / 2f,
+                    right = cx + w / 2f,
+                    bottom = cy + h / 2f
+                )
+                startClosing(
+                    targetPhoto = activePhoto,
+                    startRect = currentRect,
+                    startCornerDp = (progress * 5f).coerceIn(0f, 5f),
+                    startScrimAlpha = currentScrimAlpha()
+                )
+            }
+            PreviewPhase.Closing -> Unit
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { viewportSize = it }
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = effectiveScrimAlpha))
+                .drawBehind {
+                    drawRect(color = Color.Black, alpha = currentScrimAlpha())
+                }
         )
 
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxSize(),
-            // 禁用过渡动画、下拉关闭及放大期间的手势翻页，避免手势冲突
-            userScrollEnabled = !isTransitionRunning && !isExiting && !isDraggingToDismiss && !isActivePageZoomed
-        ) { page ->
-            val pagePhoto = photos[page]
-            val isActivePage = pagePhoto.id == currentPhoto.id
-
-            // 根据图片实际宽高计算真实比例
-            val photoAspectRatio = remember(pagePhoto.width, pagePhoto.height) {
-                if (pagePhoto.width > 0 && pagePhoto.height > 0) {
-                    pagePhoto.width.toFloat() / pagePhoto.height.toFloat()
-                } else 1f
-            }
-
-            // 使用 Animatable 实现平滑的缩放/位移动画
-            val scale = remember(pagePhoto.id) { Animatable(1f) }
-            val offsetX = remember(pagePhoto.id) { Animatable(0f) }
-            val offsetY = remember(pagePhoto.id) { Animatable(0f) }
-            var containerSize by remember { mutableStateOf(IntSize.Zero) }
-
-            val coroutineScope = rememberCoroutineScope()
-
-            LaunchedEffect(isExiting, isActivePage) {
-                if (isExiting && isActivePage && scale.value != 1f) {
-                    launch { scale.animateTo(1f, tween(150)) }
-                    launch { offsetX.animateTo(0f, tween(150)) }
-                    launch { offsetY.animateTo(0f, tween(150)) }
+        if (phase == PreviewPhase.Settled) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+                userScrollEnabled = !isDraggingToDismiss && !isActivePageZoomed
+            ) { page ->
+                val pagePhoto = photos[page]
+                val isActivePage = pagePhoto.id == currentPhoto.id
+                val photoAspectRatio = remember(pagePhoto.width, pagePhoto.height) {
+                    resolvePhotoAspectRatio(pagePhoto)
                 }
-            }
 
-            val visualModifier = Modifier.graphicsLayer {
-                scaleX = scale.value
-                scaleY = scale.value
-                translationX = offsetX.value
-                translationY = offsetY.value
-            }
+                val scale = remember(pagePhoto.id) { Animatable(1f) }
+                val offsetX = remember(pagePhoto.id) { Animatable(0f) }
+                val offsetY = remember(pagePhoto.id) { Animatable(0f) }
+                var containerSize by remember { mutableStateOf(IntSize.Zero) }
+                val coroutineScope = rememberCoroutineScope()
 
-            val gestureModifier = Modifier
-                .pointerInput(pagePhoto.id, isActivePage, isTransitionRunning, isExiting) {
-                    if (isTransitionRunning || isExiting) return@pointerInput
+                val visualModifier = Modifier.graphicsLayer {
+                    scaleX = scale.value
+                    scaleY = scale.value
+                    translationX = offsetX.value
+                    translationY = offsetY.value
+                }
 
-                    val touchSlop = viewConfiguration.touchSlop
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        var totalDx = 0f
-                        var totalDy = 0f
-                        var dragMode = PreviewDragMode.None
+                val dragTransformModifier = if (isActivePage) {
+                    Modifier.graphicsLayer {
+                        val progress = dismissProgress()
+                        val dragScale = 1f - 0.30f * progress
+                        val dragCornerDp = (progress * 5f).coerceIn(0f, 5f)
+                        translationX = dragOffsetX
+                        translationY = dragOffsetY
+                        scaleX = dragScale
+                        scaleY = dragScale
+                        if (dragCornerDp > 0.1f) {
+                            shape = ContinuousRoundedRectangle(dragCornerDp.dp)
+                            clip = true
+                        }
+                    }
+                } else {
+                    Modifier
+                }
 
-                        do {
-                            val event = awaitPointerEvent()
-                            val zoom = event.calculateZoom()
-                            val pan = event.calculatePan()
+                val gestureModifier = Modifier
+                    .pointerInput(pagePhoto.id, isActivePage) {
+                        val touchSlop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var dragMode = PreviewDragMode.None
+                            val velocityTracker = VelocityTracker()
 
-                            val isMultiTouch = event.changes.size > 1
-                            val isZoomedIn = scale.value > 1.01f
+                            do {
+                                val event = awaitPointerEvent()
+                                val zoom = event.calculateZoom()
+                                val pan = event.calculatePan()
 
-                            if (isMultiTouch || isZoomedIn || dragMode == PreviewDragMode.ZoomPan) {
-                                if (event.changes.any { it.isConsumed }) continue
-                                dragMode = PreviewDragMode.ZoomPan
-                                if (isDraggingToDismiss) {
-                                    isDraggingToDismiss = false
-                                }
-                                val newScale = (scale.value * zoom).coerceIn(1f, 4f)
-                                val maxOffsetX = ((containerSize.width * (newScale - 1f)) / 2f).coerceAtLeast(0f)
-                                val maxOffsetY = ((containerSize.height * (newScale - 1f)) / 2f).coerceAtLeast(0f)
-                                val targetX = if (newScale <= 1.01f) 0f else (offsetX.value + pan.x).coerceIn(-maxOffsetX, maxOffsetX)
-                                val targetY = if (newScale <= 1.01f) 0f else (offsetY.value + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
-                                if (isActivePage) {
-                                    isActivePageZoomed = newScale > 1.01f
-                                }
-                                coroutineScope.launch {
-                                    scale.snapTo(newScale)
-                                    offsetX.snapTo(targetX)
-                                    offsetY.snapTo(targetY)
-                                }
-                                event.changes.forEach { it.consume() }
-                            } else if (isActivePage && dragMode != PreviewDragMode.Horizontal) {
-                                val change = event.changes.firstOrNull() ?: continue
-                                if (change.isConsumed) continue
-                                val delta = change.positionChange()
-                                if (dragMode == PreviewDragMode.None) {
-                                    totalDx += delta.x
-                                    totalDy += delta.y
-                                    if (totalDy > touchSlop && abs(totalDy) > abs(totalDx) * 1.2f) {
-                                        dragMode = PreviewDragMode.Dismiss
-                                        isDraggingToDismiss = true
-                                        togglePlay = false
-                                        pressPlay = false
-                                        change.consume()
-                                        coroutineScope.launch {
-                                            dragOffsetX.snapTo(totalDx)
-                                            dragOffsetY.snapTo(totalDy.coerceAtLeast(0f))
-                                        }
-                                    } else if (abs(totalDx) > touchSlop) {
-                                        dragMode = PreviewDragMode.Horizontal
+                                val isMultiTouch = event.changes.size > 1
+                                val isZoomedIn = scale.value > 1.01f
+
+                                if (isMultiTouch || isZoomedIn || dragMode == PreviewDragMode.ZoomPan) {
+                                    if (event.changes.any { it.isConsumed }) continue
+                                    dragMode = PreviewDragMode.ZoomPan
+                                    if (isDraggingToDismiss) {
+                                        isDraggingToDismiss = false
                                     }
-                                } else if (dragMode == PreviewDragMode.Dismiss) {
-                                    change.consume()
+                                    val newScale = (scale.value * zoom).coerceIn(1f, 4f)
+                                    val maxOffsetX = ((containerSize.width * (newScale - 1f)) / 2f).coerceAtLeast(0f)
+                                    val maxOffsetY = ((containerSize.height * (newScale - 1f)) / 2f).coerceAtLeast(0f)
+                                    val targetX = if (newScale <= 1.01f) 0f else (offsetX.value + pan.x).coerceIn(-maxOffsetX, maxOffsetX)
+                                    val targetY = if (newScale <= 1.01f) 0f else (offsetY.value + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
+                                    if (isActivePage) {
+                                        isActivePageZoomed = newScale > 1.01f
+                                        activeZoomScale = newScale
+                                        activeZoomOffsetX = targetX
+                                        activeZoomOffsetY = targetY
+                                    }
                                     coroutineScope.launch {
-                                        dragOffsetX.snapTo(dragOffsetX.value + delta.x)
-                                        dragOffsetY.snapTo((dragOffsetY.value + delta.y).coerceAtLeast(0f))
+                                        scale.snapTo(newScale)
+                                        offsetX.snapTo(targetX)
+                                        offsetY.snapTo(targetY)
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                } else if (isActivePage && dragMode != PreviewDragMode.Horizontal) {
+                                    val change = event.changes.firstOrNull() ?: continue
+                                    if (change.isConsumed) continue
+                                    val delta = change.positionChange()
+                                    if (dragMode == PreviewDragMode.None) {
+                                        totalDx += delta.x
+                                        totalDy += delta.y
+                                        if (totalDy > touchSlop && abs(totalDy) > abs(totalDx) * 1.2f) {
+                                            dragMode = PreviewDragMode.Dismiss
+                                            isDraggingToDismiss = true
+                                            togglePlay = false
+                                            pressPlay = false
+                                            dragOffsetX = totalDx
+                                            dragOffsetY = totalDy.coerceAtLeast(0f)
+                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                            change.consume()
+                                        } else if (abs(totalDx) > touchSlop) {
+                                            dragMode = PreviewDragMode.Horizontal
+                                        }
+                                    } else if (dragMode == PreviewDragMode.Dismiss) {
+                                        dragOffsetX += delta.x
+                                        dragOffsetY = (dragOffsetY + delta.y).coerceAtLeast(0f)
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        change.consume()
                                     }
                                 }
-                            }
-                        } while (event.changes.any { it.pressed })
+                            } while (event.changes.any { it.pressed })
 
-                        if (dragMode == PreviewDragMode.Dismiss) {
-                            isDraggingToDismiss = false
-                            if (dragOffsetY.value > dismissThresholdPx) {
-                                onDismiss()
-                            } else {
-                                coroutineScope.launch {
-                                    launch { dragOffsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                    launch { dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                            if (dragMode == PreviewDragMode.Dismiss) {
+                                val velocityY = velocityTracker.calculateVelocity().y
+                                val shouldDismiss = dragOffsetY > dismissThresholdPx ||
+                                    (velocityY > 1100f && dragOffsetY > velocityDismissDragMinPx)
+
+                                if (shouldDismiss && viewportSize.width > 0 && viewportSize.height > 0) {
+                                    val progress = dismissProgress()
+                                    val dragScale = 1f - 0.30f * progress
+                                    val dragCornerDp = (progress * 5f).coerceIn(0f, 5f)
+                                    val baseRect = computePreviewTargetRect(
+                                        viewportSize = viewportSize,
+                                        photoAspectRatio = photoAspectRatio,
+                                        verticalOffsetPx = verticalOffsetPx
+                                    )
+                                    val w = baseRect.width * dragScale
+                                    val h = baseRect.height * dragScale
+                                    val cx = baseRect.center.x + dragOffsetX
+                                    val cy = baseRect.center.y + dragOffsetY
+                                    val releaseRect = Rect(
+                                        left = cx - w / 2f,
+                                        top = cy - h / 2f,
+                                        right = cx + w / 2f,
+                                        bottom = cy + h / 2f
+                                    )
+                                    startClosing(
+                                        targetPhoto = pagePhoto,
+                                        startRect = releaseRect,
+                                        startCornerDp = dragCornerDp,
+                                        startScrimAlpha = currentScrimAlpha()
+                                    )
+                                } else {
+                                    isDraggingToDismiss = false
+                                    val startX = dragOffsetX
+                                    val startY = dragOffsetY
+                                    coroutineScope.launch {
+                                        launch {
+                                            animate(
+                                                initialValue = startX,
+                                                targetValue = 0f,
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMediumLow
+                                                )
+                                            ) { value, _ -> dragOffsetX = value }
+                                        }
+                                        launch {
+                                            animate(
+                                                initialValue = startY,
+                                                targetValue = 0f,
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMediumLow
+                                                )
+                                            ) { value, _ -> dragOffsetY = value }
+                                        }
+                                    }
                                 }
-                            }
-                        } else if (scale.value < 1.05f) {
-                            if (isActivePage) {
-                                isActivePageZoomed = false
-                            }
-                            coroutineScope.launch {
-                                launch { scale.animateTo(1f, tween(150)) }
-                                launch { offsetX.animateTo(0f, tween(150)) }
-                                launch { offsetY.animateTo(0f, tween(150)) }
+                            } else if (scale.value < 1.05f) {
+                                if (isActivePage) {
+                                    isActivePageZoomed = false
+                                    activeZoomScale = 1f
+                                    activeZoomOffsetX = 0f
+                                    activeZoomOffsetY = 0f
+                                }
+                                coroutineScope.launch {
+                                    launch { scale.animateTo(1f, tween(150)) }
+                                    launch { offsetX.animateTo(0f, tween(150)) }
+                                    launch { offsetY.animateTo(0f, tween(150)) }
+                                }
                             }
                         }
                     }
-                }
-                .pointerInput(isActivePage, previewVideoPath, isTransitionRunning, isExiting) {
-                    if (isTransitionRunning || isExiting) return@pointerInput
-
-                    detectTapGestures(
-                        onDoubleTap = {
-                            coroutineScope.launch {
-                                if (scale.value > 1.1f) {
-                                    if (isActivePage) isActivePageZoomed = false
-                                    launch { scale.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                    launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                    launch { offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                } else {
-                                    if (isActivePage) isActivePageZoomed = true
-                                    scale.animateTo(2.5f, spring(stiffness = Spring.StiffnessMediumLow))
+                    .pointerInput(isActivePage, previewVideoPath) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                coroutineScope.launch {
+                                    if (scale.value > 1.1f) {
+                                        if (isActivePage) {
+                                            isActivePageZoomed = false
+                                            activeZoomScale = 1f
+                                            activeZoomOffsetX = 0f
+                                            activeZoomOffsetY = 0f
+                                        }
+                                        launch { scale.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        launch { offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                    } else {
+                                        if (isActivePage) {
+                                            isActivePageZoomed = true
+                                            activeZoomScale = 2.5f
+                                        }
+                                        scale.animateTo(2.5f, spring(stiffness = Spring.StiffnessMediumLow))
+                                    }
                                 }
-                            }
-                        },
-                        onPress = {
-                            if (isActivePage && previewVideoPath != null) {
-                                val releasedBeforeThreshold = withTimeoutOrNull(180L) {
-                                    tryAwaitRelease()
-                                } != null
-
-                                if (!releasedBeforeThreshold && !isDraggingToDismiss) {
-                                    try {
-                                        pressPlay = true
+                            },
+                            onPress = {
+                                if (isActivePage && previewVideoPath != null) {
+                                    val releasedBeforeThreshold = withTimeoutOrNull(180L) {
                                         tryAwaitRelease()
-                                    } finally {
-                                        pressPlay = false
+                                    } != null
+
+                                    if (!releasedBeforeThreshold && !isDraggingToDismiss) {
+                                        try {
+                                            pressPlay = true
+                                            tryAwaitRelease()
+                                        } finally {
+                                            pressPlay = false
+                                        }
                                     }
                                 }
                             }
-                        }
-                    )
-                }
+                        )
+                    }
 
-            val contentDismissModifier = if (isActivePage) {
-                Modifier
-                    .offset { IntOffset(dragOffsetX.value.roundToInt(), dragOffsetY.value.roundToInt()) }
-                    .fillMaxSize(dragScale)
-            } else {
-                Modifier.fillMaxSize()
-            }
-
-            // 最外层容器
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .onSizeChanged { containerSize = it }
-                    .offset(y = (-18).dp),
-                contentAlignment = Alignment.Center
-            ) {
                 Box(
-                    modifier = contentDismissModifier,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onSizeChanged { containerSize = it }
+                        .offset(y = PreviewVerticalOffset),
                     contentAlignment = Alignment.Center
                 ) {
-                    // 视频层
-                    if (isActivePage && previewVideoPath != null) {
-                        AndroidEmbeddedExternalSurface(
-                            modifier = Modifier
-                                .then(visualModifier)
-                                .aspectRatio(photoAspectRatio)
-                                .clip(ContinuousRoundedRectangle(sharedCornerRadius))
-                                .alpha(if (canShowVideo) 1f else 0f),
-                            isOpaque = false
-                        ) {
-                            onSurface { surface, _, _ ->
-                                activeSurface = surface
-                                surface.onDestroyed {
-                                    if (activeSurface === surface) {
-                                        activeSurface = null
+                    Box(
+                        modifier = dragTransformModifier,
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isActivePage && previewVideoPath != null) {
+                            AndroidEmbeddedExternalSurface(
+                                modifier = Modifier
+                                    .then(visualModifier)
+                                    .aspectRatio(photoAspectRatio)
+                                    .alpha(if (canShowVideo) 1f else 0f),
+                                isOpaque = false
+                            ) {
+                                onSurface { surface, _, _ ->
+                                    activeSurface = surface
+                                    surface.onDestroyed {
+                                        if (activeSurface === surface) {
+                                            activeSurface = null
+                                        }
                                     }
                                 }
                             }
                         }
+
+                        PreviewStaticImage(
+                            photo = pagePhoto,
+                            photoAspectRatio = photoAspectRatio,
+                            modifier = Modifier
+                                .then(visualModifier)
+                                .alpha(if (isActivePage && canShowVideo) 0f else 1f)
+                        )
                     }
 
-                    // 静态图片层
-                    val showStaticImage = !isActivePage || !canShowVideo
-                    PreviewSharedImage(
-                        photo = pagePhoto,
-                        photoAspectRatio = photoAspectRatio,
-                        isActivePage = isActivePage,
-                        sharedCornerRadius = sharedCornerRadius,
-                        sharedTransitionScope = sharedTransitionScope,
-                        animatedVisibilityScope = animatedVisibilityScope,
-                        visualModifier = visualModifier,
-                        alpha = if (showStaticImage) 1f else 0f
-                    )
-                }
-
-                // 手势拦截层
-                if (!isExiting) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -517,9 +680,19 @@ internal fun MotionPhotoPreviewScreen(
                     )
                 }
             }
+        } else {
+            FlyingHeroPhoto(
+                photo = heroPhoto,
+                startRect = heroStartRect,
+                endRect = heroEndRect,
+                startCornerDp = heroStartCornerDp,
+                endCornerDp = heroEndCornerDp,
+                isClosing = phase == PreviewPhase.Closing,
+                progressProvider = { transitionProgress.value }
+            )
         }
 
-        if (isLoading && !isExiting) {
+        if (isLoading && phase == PreviewPhase.Settled && !isDraggingToDismiss) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
@@ -529,7 +702,7 @@ internal fun MotionPhotoPreviewScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .graphicsLayer { alpha = effectiveChromeAlpha }
+                .graphicsLayer { alpha = currentChromeAlpha() }
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -559,13 +732,14 @@ internal fun MotionPhotoPreviewScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(start = 8.dp)
                 ) {
+                    val controlsEnabled = phase == PreviewPhase.Settled && !isDraggingToDismiss
                     IconButton(
                         onClick = {
                             if (previewVideoPath != null && activePhoto.id == currentPhoto.id) {
                                 togglePlay = !togglePlay
                             }
                         },
-                        enabled = !isExiting,
+                        enabled = controlsEnabled,
                         modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
@@ -578,7 +752,7 @@ internal fun MotionPhotoPreviewScreen(
 
                     IconButton(
                         onClick = { isMuted = !isMuted },
-                        enabled = !isExiting,
+                        enabled = controlsEnabled,
                         modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
@@ -595,7 +769,7 @@ internal fun MotionPhotoPreviewScreen(
                     ) {
                         CircularSelectionCheckbox(
                             state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
-                            onClick = { if (!isExiting) onToggleSelection(activePhoto.id) }
+                            onClick = { if (controlsEnabled) onToggleSelection(activePhoto.id) }
                         )
                     }
                 }
@@ -604,60 +778,99 @@ internal fun MotionPhotoPreviewScreen(
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun PreviewSharedImage(
+private fun PreviewStaticImage(
     photo: MotionPhoto,
     photoAspectRatio: Float,
-    isActivePage: Boolean,
-    sharedCornerRadius: Dp,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
-    visualModifier: Modifier,
-    alpha: Float
+    modifier: Modifier = Modifier
 ) {
-    val imgContext = LocalContext.current
+    val context = LocalContext.current
     val imageRequest = remember(photo.uri, photo.id) {
-        ImageRequest.Builder(imgContext)
+        ImageRequest.Builder(context)
             .data(photo.uri)
             .memoryCacheKey("photo_cache_${photo.id}")
             .placeholderMemoryCacheKey("photo_cache_${photo.id}")
+            .crossfade(false)
             .build()
     }
 
-    with(sharedTransitionScope) {
-        Box(
-            modifier = Modifier
-                .then(visualModifier)
-                .aspectRatio(photoAspectRatio)
-                .alpha(alpha)
-        ) {
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = photo.name,
-                modifier = Modifier
-                    .then(
-                        if (isActivePage) {
-                            Modifier.sharedElement(
-                                sharedContentState = rememberSharedContentState(key = "photo_${photo.id}"),
-                                animatedVisibilityScope = animatedVisibilityScope,
-                                boundsTransform = PhotoSharedBoundsTransform,
-                                clipInOverlayDuringTransition = OverlayClip(ContinuousRoundedRectangle(sharedCornerRadius))
-                            )
-                        } else {
-                            Modifier
+    AsyncImage(
+        model = imageRequest,
+        contentDescription = photo.name,
+        modifier = modifier.aspectRatio(photoAspectRatio),
+        contentScale = ContentScale.Crop
+    )
+}
+
+@Composable
+private fun FlyingHeroPhoto(
+    photo: MotionPhoto,
+    startRect: Rect?,
+    endRect: Rect?,
+    startCornerDp: Float,
+    endCornerDp: Float,
+    isClosing: Boolean,
+    progressProvider: () -> Float
+) {
+    val context = LocalContext.current
+    val imageRequest = remember(photo.uri, photo.id) {
+        ImageRequest.Builder(context)
+            .data(photo.uri)
+            .memoryCacheKey("photo_cache_${photo.id}")
+            .placeholderMemoryCacheKey("photo_cache_${photo.id}")
+            .crossfade(false)
+            .build()
+    }
+
+    AsyncImage(
+        model = imageRequest,
+        contentDescription = photo.name,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .fillMaxSize()
+            .layout { measurable, constraints ->
+                val t = progressProvider().coerceIn(0f, 1f)
+                val cornerDp = lerpFloat(startCornerDp, endCornerDp, t)
+                val fallbackRect = startRect ?: endRect ?: Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+                val rect = if (startRect != null && endRect != null) {
+                    lerpRect(startRect, endRect, t)
+                } else {
+                    fallbackRect
+                }
+                val targetWidth = rect.width.roundToInt().coerceAtLeast(1)
+                val targetHeight = rect.height.roundToInt().coerceAtLeast(1)
+                val placeable = measurable.measure(Constraints.fixed(targetWidth, targetHeight))
+
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    placeable.placeWithLayer(
+                        x = rect.left.roundToInt(),
+                        y = rect.top.roundToInt()
+                    ) {
+                        if (startRect == null || endRect == null) {
+                            val fadeFactor = if (isClosing) (1f - t) else t
+                            alpha = fadeFactor.coerceIn(0f, 1f)
+                            val fallbackScale = if (isClosing) lerpFloat(1f, 0.85f, t) else lerpFloat(0.85f, 1f, t)
+                            scaleX = fallbackScale
+                            scaleY = fallbackScale
                         }
-                    )
-                    .fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-        }
+                        if (cornerDp > 0.1f) {
+                            shape = ContinuousRoundedRectangle(cornerDp.dp)
+                            clip = true
+                        }
+                    }
+                }
+            }
+    )
+}
+
+private fun resolvePhotoAspectRatio(photo: MotionPhoto): Float {
+    return if (photo.width > 0 && photo.height > 0) {
+        photo.width.toFloat() / photo.height.toFloat()
+    } else {
+        1f
     }
 }
 
-private enum class PreviewDragMode {
-    None,
-    Horizontal,
-    Dismiss,
-    ZoomPan
+private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float {
+    return start + (stop - start) * fraction
 }

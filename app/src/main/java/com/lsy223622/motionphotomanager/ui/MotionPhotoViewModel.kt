@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.data.MotionPhotoRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +48,7 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
     private val tag = "MotionPhotoViewModel"
     private val repository = MotionPhotoRepository(application)
     private var pendingTrashUris: List<Uri> = emptyList()
+    private var previewVideoJob: Job? = null
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -155,28 +157,49 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun openPreview(photo: MotionPhoto) {
+        previewVideoJob?.cancel()
+        previewVideoJob = null
         _uiState.update {
             it.copy(
                 previewPhoto = photo,
                 previewVideoPath = null,
-                isPreviewLoading = true
+                isPreviewLoading = false
             )
         }
-        viewModelScope.launch {
+    }
+
+    fun preparePreviewVideo(photo: MotionPhoto) {
+        previewVideoJob?.cancel()
+        if (_uiState.value.previewPhoto?.id != photo.id) return
+
+        _uiState.update {
+            if (it.previewPhoto?.id == photo.id) {
+                it.copy(isPreviewLoading = true)
+            } else {
+                it
+            }
+        }
+        previewVideoJob = viewModelScope.launch {
             val previewPath = runCatching { repository.preparePreviewVideo(photo) }
                 .onFailure { throwable -> Log.e(tag, "Failed to prepare preview", throwable) }
                 .getOrNull()
 
-            _uiState.update {
-                it.copy(
-                    previewVideoPath = previewPath,
-                    isPreviewLoading = false
-                )
+            _uiState.update { state ->
+                if (state.previewPhoto?.id == photo.id) {
+                    state.copy(
+                        previewVideoPath = previewPath,
+                        isPreviewLoading = false
+                    )
+                } else {
+                    state
+                }
             }
         }
     }
 
     fun closePreview() {
+        previewVideoJob?.cancel()
+        previewVideoJob = null
         _uiState.update {
             it.copy(
                 previewPhoto = null,

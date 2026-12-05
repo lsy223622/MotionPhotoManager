@@ -1,8 +1,6 @@
 package com.lsy223622.motionphotomanager.ui.screen
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,12 +26,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -53,20 +54,18 @@ import java.util.Locale
 @Composable
 @OptIn(
     ExperimentalFoundationApi::class,
-    ExperimentalSharedTransitionApi::class,
     ExperimentalMaterial3Api::class
 )
-fun MotionPhotoGrid(
+internal fun MotionPhotoGrid(
     photos: List<MotionPhoto>,
     selectedIds: Set<Long>,
     activePreviewPhotoId: Long?,
-    sharedCornerRadius: Dp,
+    boundsRegistry: PhotoBoundsRegistry,
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     onToggleSelection: (Long) -> Unit,
     onToggleDaySelection: (Set<Long>) -> Unit,
     onPreviewPhoto: (MotionPhoto) -> Unit,
-    sharedTransitionScope: SharedTransitionScope,
     scrollState: LazyListState,
     bottomContentPadding: Dp = 8.dp,
     modifier: Modifier = Modifier
@@ -144,10 +143,9 @@ fun MotionPhotoGrid(
                                 isSelected = selectedIds.contains(photo.id),
                                 showSelectionControls = showThumbnailCheckboxes,
                                 isPreviewing = activePreviewPhotoId == photo.id,
-                                sharedCornerRadius = sharedCornerRadius,
+                                boundsRegistry = boundsRegistry,
                                 onPreviewPhoto = onPreviewPhoto,
                                 onToggleSelection = onToggleSelection,
-                                sharedTransitionScope = sharedTransitionScope,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -207,17 +205,15 @@ private fun DateGroupHeader(
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun PhotoGridItem(
     photo: MotionPhoto,
     isSelected: Boolean,
     showSelectionControls: Boolean,
     isPreviewing: Boolean,
-    sharedCornerRadius: Dp,
+    boundsRegistry: PhotoBoundsRegistry,
     onPreviewPhoto: (MotionPhoto) -> Unit,
     onToggleSelection: (Long) -> Unit,
-    sharedTransitionScope: SharedTransitionScope,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -226,12 +222,22 @@ private fun PhotoGridItem(
             .data(photo.uri)
             .memoryCacheKey("photo_cache_${photo.id}")
             .placeholderMemoryCacheKey("photo_cache_${photo.id}")
+            .crossfade(false)
             .build()
+    }
+
+    DisposableEffect(photo.id) {
+        onDispose {
+            boundsRegistry.removeItem(photo.id)
+        }
     }
 
     Box(
         modifier = modifier
             .aspectRatio(1f)
+            .onGloballyPositioned { coords ->
+                boundsRegistry.updateItemCoordinates(photo.id, coords)
+            }
             .clip(ContinuousRoundedRectangle(GridThumbnailCornerRadius))
             .combinedClickable(
                 onClick = { onPreviewPhoto(photo) },
@@ -242,24 +248,17 @@ private fun PhotoGridItem(
                 }
             )
     ) {
-        with(sharedTransitionScope) {
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = null,
-                modifier = Modifier
-                    .sharedElementWithCallerManagedVisibility(
-                        sharedContentState = rememberSharedContentState(key = "photo_${photo.id}"),
-                        visible = !isPreviewing,
-                        boundsTransform = PhotoSharedBoundsTransform,
-                        clipInOverlayDuringTransition = OverlayClip(ContinuousRoundedRectangle(sharedCornerRadius))
-                    )
-                    .fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-        }
+        AsyncImage(
+            model = imageRequest,
+            contentDescription = null,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = if (isPreviewing) 0f else 1f },
+            contentScale = ContentScale.Crop
+        )
 
         AnimatedVisibility(
-            visible = isSelected,
+            visible = isSelected && !isPreviewing,
             enter = fadeIn(animationSpec = tween(durationMillis = 160)),
             exit = fadeOut(animationSpec = tween(durationMillis = 160))
         ) {
@@ -271,7 +270,7 @@ private fun PhotoGridItem(
         }
 
         AnimatedVisibility(
-            visible = showSelectionControls,
+            visible = showSelectionControls && !isPreviewing,
             enter = fadeIn(animationSpec = tween(durationMillis = 160)),
             exit = fadeOut(animationSpec = tween(durationMillis = 160)),
             modifier = Modifier
