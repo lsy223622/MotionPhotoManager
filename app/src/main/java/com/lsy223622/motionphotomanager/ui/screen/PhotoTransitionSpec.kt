@@ -10,14 +10,36 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
-import kotlin.math.min
+import com.lsy223622.motionphotomanager.data.MotionPhoto
 
 internal val GridThumbnailCornerRadius = 10.dp
 internal val PreviewVerticalOffset = (-18).dp
 
 internal fun previewSpring() = spring<Float>(
     dampingRatio = Spring.DampingRatioNoBouncy,
-    stiffness = 420f
+    stiffness = 420f,
+    visibilityThreshold = 0.003f
+)
+
+@Stable
+internal class FlightLiveState(
+    var currentRect: Rect,
+    var currentCornerDp: Float,
+    var currentScrimAlpha: Float
+)
+
+internal data class ClosingPhotoFlight(
+    val id: Long,
+    val photo: MotionPhoto,
+    val startRect: Rect,
+    val startCornerDp: Float,
+    val startScrimAlpha: Float,
+    val startChromeAlpha: Float,
+    val pageNumber: Int,
+    val totalCount: Int,
+    val isSelected: Boolean,
+    val isMuted: Boolean,
+    val liveState: FlightLiveState = FlightLiveState(startRect, startCornerDp, startScrimAlpha)
 )
 
 @Stable

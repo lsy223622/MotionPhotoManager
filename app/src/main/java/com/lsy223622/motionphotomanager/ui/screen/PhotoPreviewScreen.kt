@@ -88,8 +88,7 @@ import kotlin.math.roundToInt
 
 private enum class PreviewPhase {
     Opening,
-    Settled,
-    Closing
+    Settled
 }
 
 private enum class PreviewDragMode {
@@ -108,8 +107,11 @@ internal fun MotionPhotoPreviewScreen(
     previewVideoPath: String?,
     isLoading: Boolean,
     boundsRegistry: PhotoBoundsRegistry,
+    initialStartRect: Rect? = null,
+    initialStartCornerDp: Float = GridThumbnailCornerRadius.value,
+    initialStartScrimAlpha: Float = 0f,
     onPrepareVideo: (MotionPhoto) -> Unit,
-    onDismissComplete: () -> Unit,
+    onStartClosing: (ClosingPhotoFlight) -> Unit,
     onToggleSelection: (Long) -> Unit,
     onPhotoChanged: (MotionPhoto) -> Unit
 ) {
@@ -142,7 +144,7 @@ internal fun MotionPhotoPreviewScreen(
 
     var heroPhoto by remember { mutableStateOf(photo) }
     var heroStartRect by remember {
-        mutableStateOf(boundsRegistry.getBounds(photo.id))
+        mutableStateOf(initialStartRect ?: boundsRegistry.getBounds(photo.id))
     }
     var heroEndRect by remember {
         mutableStateOf(
@@ -157,9 +159,9 @@ internal fun MotionPhotoPreviewScreen(
             }
         )
     }
-    var heroStartCornerDp by remember { mutableFloatStateOf(GridThumbnailCornerRadius.value) }
+    var heroStartCornerDp by remember { mutableFloatStateOf(initialStartCornerDp) }
     var heroEndCornerDp by remember { mutableFloatStateOf(0f) }
-    var heroStartScrimAlpha by remember { mutableFloatStateOf(0f) }
+    var heroStartScrimAlpha by remember { mutableFloatStateOf(initialStartScrimAlpha) }
     var heroEndScrimAlpha by remember { mutableFloatStateOf(1f) }
 
     val initialIndex = remember(photos) {
@@ -194,7 +196,7 @@ internal fun MotionPhotoPreviewScreen(
 
     fun currentScrimAlpha(): Float {
         return when (phase) {
-            PreviewPhase.Opening, PreviewPhase.Closing -> {
+            PreviewPhase.Opening -> {
                 lerpFloat(heroStartScrimAlpha, heroEndScrimAlpha, transitionProgress.value).coerceIn(0f, 1f)
             }
             PreviewPhase.Settled -> {
@@ -206,7 +208,6 @@ internal fun MotionPhotoPreviewScreen(
     fun currentChromeAlpha(): Float {
         return when (phase) {
             PreviewPhase.Opening -> transitionProgress.value.coerceIn(0f, 1f)
-            PreviewPhase.Closing -> (1f - transitionProgress.value * 1.4f).coerceIn(0f, 1f)
             PreviewPhase.Settled -> (1f - dismissProgress() * 2.5f).coerceIn(0f, 1f)
         }
     }
@@ -215,29 +216,28 @@ internal fun MotionPhotoPreviewScreen(
         targetPhoto: MotionPhoto,
         startRect: Rect,
         startCornerDp: Float,
-        startScrimAlpha: Float
+        startScrimAlpha: Float,
+        startChromeAlpha: Float
     ) {
-        if (phase == PreviewPhase.Closing) return
         togglePlay = false
         pressPlay = false
         isDraggingToDismiss = false
         insetsController.isAppearanceLightStatusBars = !darkTheme
         insetsController.isAppearanceLightNavigationBars = !darkTheme
 
-        heroPhoto = targetPhoto
-        heroStartRect = startRect
-        heroEndRect = boundsRegistry.getBounds(targetPhoto.id)
-        heroStartCornerDp = startCornerDp
-        heroEndCornerDp = GridThumbnailCornerRadius.value
-        heroStartScrimAlpha = startScrimAlpha
-        heroEndScrimAlpha = 0f
-        phase = PreviewPhase.Closing
-
-        scope.launch {
-            transitionProgress.snapTo(0f)
-            transitionProgress.animateTo(1f, previewSpring())
-            onDismissComplete()
-        }
+        val flight = ClosingPhotoFlight(
+            id = System.nanoTime(),
+            photo = targetPhoto,
+            startRect = startRect,
+            startCornerDp = startCornerDp,
+            startScrimAlpha = startScrimAlpha,
+            startChromeAlpha = startChromeAlpha,
+            pageNumber = pagerState.currentPage + 1,
+            totalCount = photos.size,
+            isSelected = selectedIds.contains(targetPhoto.id),
+            isMuted = isMuted
+        )
+        onStartClosing(flight)
     }
 
     LaunchedEffect(Unit) {
@@ -253,12 +253,12 @@ internal fun MotionPhotoPreviewScreen(
         )
         heroPhoto = photo
         if (heroStartRect == null) {
-            heroStartRect = boundsRegistry.getBounds(photo.id)
+            heroStartRect = initialStartRect ?: boundsRegistry.getBounds(photo.id)
         }
         heroEndRect = targetRect
-        heroStartCornerDp = GridThumbnailCornerRadius.value
+        heroStartCornerDp = initialStartCornerDp
         heroEndCornerDp = 0f
-        heroStartScrimAlpha = 0f
+        heroStartScrimAlpha = initialStartScrimAlpha
         heroEndScrimAlpha = 1f
         transitionProgress.snapTo(0f)
         try {
@@ -368,17 +368,18 @@ internal fun MotionPhotoPreviewScreen(
         }
     }
 
-    BackHandler(enabled = phase != PreviewPhase.Closing) {
-        if (viewportSize.width <= 0 || viewportSize.height <= 0) {
-            onDismissComplete()
-            return@BackHandler
+    BackHandler {
+        val resolvedSize = if (viewportSize.width > 0 && viewportSize.height > 0) {
+            viewportSize
+        } else {
+            boundsRegistry.rootSize
         }
         when (phase) {
             PreviewPhase.Opening -> {
                 val t = transitionProgress.value
                 val start = heroStartRect
                 val end = heroEndRect ?: computePreviewTargetRect(
-                    viewportSize = viewportSize,
+                    viewportSize = resolvedSize,
                     photoAspectRatio = resolvePhotoAspectRatio(heroPhoto),
                     verticalOffsetPx = verticalOffsetPx
                 )
@@ -387,12 +388,13 @@ internal fun MotionPhotoPreviewScreen(
                     targetPhoto = heroPhoto,
                     startRect = currentRect,
                     startCornerDp = lerpFloat(heroStartCornerDp, heroEndCornerDp, t),
-                    startScrimAlpha = lerpFloat(heroStartScrimAlpha, heroEndScrimAlpha, t)
+                    startScrimAlpha = lerpFloat(heroStartScrimAlpha, heroEndScrimAlpha, t),
+                    startChromeAlpha = currentChromeAlpha()
                 )
             }
             PreviewPhase.Settled -> {
                 val baseRect = computePreviewTargetRect(
-                    viewportSize = viewportSize,
+                    viewportSize = resolvedSize,
                     photoAspectRatio = resolvePhotoAspectRatio(activePhoto),
                     verticalOffsetPx = verticalOffsetPx
                 )
@@ -412,10 +414,10 @@ internal fun MotionPhotoPreviewScreen(
                     targetPhoto = activePhoto,
                     startRect = currentRect,
                     startCornerDp = (progress * 5f).coerceIn(0f, 5f),
-                    startScrimAlpha = currentScrimAlpha()
+                    startScrimAlpha = currentScrimAlpha(),
+                    startChromeAlpha = currentChromeAlpha()
                 )
             }
-            PreviewPhase.Closing -> Unit
         }
     }
 
@@ -577,7 +579,8 @@ internal fun MotionPhotoPreviewScreen(
                                         targetPhoto = pagePhoto,
                                         startRect = releaseRect,
                                         startCornerDp = dragCornerDp,
-                                        startScrimAlpha = currentScrimAlpha()
+                                        startScrimAlpha = currentScrimAlpha(),
+                                        startChromeAlpha = currentChromeAlpha()
                                     )
                                 } else {
                                     isDraggingToDismiss = false
@@ -716,7 +719,7 @@ internal fun MotionPhotoPreviewScreen(
                 endRect = heroEndRect,
                 startCornerDp = heroStartCornerDp,
                 endCornerDp = heroEndCornerDp,
-                isClosing = phase == PreviewPhase.Closing,
+                isClosing = false,
                 progressProvider = { transitionProgress.value }
             )
         }
@@ -727,47 +730,196 @@ internal fun MotionPhotoPreviewScreen(
             }
         }
 
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .graphicsLayer { alpha = currentChromeAlpha() }
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = activePhoto.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${pagerState.currentPage + 1} / ${photos.size}",
-                        color = Color.White.copy(alpha = 0.75f),
-                        style = MaterialTheme.typography.labelSmall
-                    )
+        val controlsEnabled = phase == PreviewPhase.Settled && !isDraggingToDismiss
+        PreviewTopBar(
+            photoName = activePhoto.name,
+            pageIndicator = "${pagerState.currentPage + 1} / ${photos.size}",
+            shouldPlay = shouldPlay,
+            isMuted = isMuted,
+            isSelected = isSelected,
+            controlsEnabled = controlsEnabled,
+            interactive = true,
+            alphaProvider = { currentChromeAlpha() },
+            onTogglePlay = {
+                if (previewVideoPath != null && activePhoto.id == currentPhoto.id) {
+                    togglePlay = !togglePlay
                 }
+            },
+            onToggleMute = { isMuted = !isMuted },
+            onToggleSelection = { onToggleSelection(activePhoto.id) },
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+    }
+}
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 8.dp)
-                ) {
-                    val controlsEnabled = phase == PreviewPhase.Settled && !isDraggingToDismiss
-                    IconButton(
-                        onClick = {
-                            if (previewVideoPath != null && activePhoto.id == currentPhoto.id) {
-                                togglePlay = !togglePlay
+@Composable
+internal fun ClosingPhotoOverlay(
+    flight: ClosingPhotoFlight,
+    boundsRegistry: PhotoBoundsRegistry,
+    onFinished: () -> Unit
+) {
+    val progress = remember(flight.id) { Animatable(0f) }
+    var lastValidDestRect by remember(flight.id) {
+        mutableStateOf(boundsRegistry.getBounds(flight.photo.id))
+    }
+
+    LaunchedEffect(flight.id) {
+        progress.snapTo(0f)
+        try {
+            progress.animateTo(1f, previewSpring())
+        } finally {
+            onFinished()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val scrimAlpha = (flight.startScrimAlpha * (1f - progress.value)).coerceIn(0f, 1f)
+                    if (scrimAlpha > 0.002f) {
+                        drawRect(color = Color.Black, alpha = scrimAlpha)
+                    }
+                }
+        )
+
+        val context = LocalContext.current
+        val requestWidth = flight.startRect.width.roundToInt().coerceAtLeast(1)
+        val requestHeight = flight.startRect.height.roundToInt().coerceAtLeast(1)
+        val imageRequest = remember(flight.photo.uri, flight.photo.id, requestWidth, requestHeight) {
+            ImageRequest.Builder(context)
+                .data(flight.photo.uri)
+                .memoryCacheKey("photo_cache_${flight.photo.id}")
+                .placeholderMemoryCacheKey("photo_cache_${flight.photo.id}")
+                .crossfade(false)
+                .size(requestWidth, requestHeight)
+                .build()
+        }
+
+        AsyncImage(
+            model = imageRequest,
+            contentDescription = flight.photo.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .layout { measurable, constraints ->
+                    val t = progress.value.coerceIn(0f, 1f)
+                    val liveDest = boundsRegistry.getBounds(flight.photo.id)
+                    if (liveDest != null) {
+                        lastValidDestRect = liveDest
+                    }
+                    val dest = liveDest ?: lastValidDestRect
+                    val rect = if (dest != null) {
+                        lerpRect(flight.startRect, dest, t)
+                    } else {
+                        flight.startRect
+                    }
+                    val cornerDp = lerpFloat(flight.startCornerDp, GridThumbnailCornerRadius.value, t)
+                    val scrimAlpha = (flight.startScrimAlpha * (1f - t)).coerceIn(0f, 1f)
+
+                    flight.liveState.currentRect = rect
+                    flight.liveState.currentCornerDp = cornerDp
+                    flight.liveState.currentScrimAlpha = scrimAlpha
+
+                    val targetWidth = rect.width.roundToInt().coerceAtLeast(1)
+                    val targetHeight = rect.height.roundToInt().coerceAtLeast(1)
+                    val placeable = measurable.measure(Constraints.fixed(targetWidth, targetHeight))
+
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        placeable.placeWithLayer(
+                            x = rect.left.roundToInt(),
+                            y = rect.top.roundToInt()
+                        ) {
+                            if (liveDest == null) {
+                                alpha = (1f - t).coerceIn(0f, 1f)
+                                if (dest == null) {
+                                    val fallbackScale = lerpFloat(1f, 0.85f, t)
+                                    scaleX = fallbackScale
+                                    scaleY = fallbackScale
+                                }
                             }
-                        },
+                            if (cornerDp > 0.1f) {
+                                shape = ContinuousRoundedRectangle(cornerDp.dp)
+                                clip = true
+                            }
+                        }
+                    }
+                }
+        )
+
+        if (flight.startChromeAlpha > 0.01f) {
+            PreviewTopBar(
+                photoName = flight.photo.name,
+                pageIndicator = "${flight.pageNumber} / ${flight.totalCount}",
+                shouldPlay = false,
+                isMuted = flight.isMuted,
+                isSelected = flight.isSelected,
+                controlsEnabled = false,
+                interactive = false,
+                alphaProvider = {
+                    (flight.startChromeAlpha * (1f - progress.value * 2.2f)).coerceIn(0f, 1f)
+                },
+                onTogglePlay = {},
+                onToggleMute = {},
+                onToggleSelection = {},
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewTopBar(
+    photoName: String,
+    pageIndicator: String,
+    shouldPlay: Boolean,
+    isMuted: Boolean,
+    isSelected: Boolean,
+    controlsEnabled: Boolean,
+    interactive: Boolean,
+    alphaProvider: () -> Float,
+    onTogglePlay: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleSelection: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = alphaProvider() }
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = photoName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = pageIndicator,
+                    color = Color.White.copy(alpha = 0.75f),
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 8.dp)
+            ) {
+                if (interactive) {
+                    IconButton(
+                        onClick = onTogglePlay,
                         enabled = controlsEnabled,
                         modifier = Modifier.size(38.dp)
                     ) {
@@ -780,7 +932,7 @@ internal fun MotionPhotoPreviewScreen(
                     }
 
                     IconButton(
-                        onClick = { isMuted = !isMuted },
+                        onClick = onToggleMute,
                         enabled = controlsEnabled,
                         modifier = Modifier.size(38.dp)
                     ) {
@@ -798,7 +950,41 @@ internal fun MotionPhotoPreviewScreen(
                     ) {
                         CircularSelectionCheckbox(
                             state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
-                            onClick = { if (controlsEnabled) onToggleSelection(activePhoto.id) }
+                            onClick = { if (controlsEnabled) onToggleSelection() }
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier.size(38.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (shouldPlay) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier.size(38.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier.size(38.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularSelectionCheckbox(
+                            state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
+                            onClick = null
                         )
                     }
                 }

@@ -24,7 +24,7 @@ enum class CircleCheckState {
 @Composable
 fun CircularSelectionCheckbox(
     state: CircleCheckState,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     val isActive = state != CircleCheckState.Unchecked
@@ -36,7 +36,7 @@ fun CircularSelectionCheckbox(
                 if (isActive) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
             )
-            .clickable { onClick() },
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
         contentAlignment = Alignment.Center
     ) {
         when (state) {

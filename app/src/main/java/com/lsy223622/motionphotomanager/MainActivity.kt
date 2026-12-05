@@ -78,6 +78,10 @@ import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.ui.MotionPhotoViewModel
 import com.lsy223622.motionphotomanager.ui.components.BottomFloatingConsole
+import com.lsy223622.motionphotomanager.ui.screen.ClosingPhotoFlight
+import com.lsy223622.motionphotomanager.ui.screen.ClosingPhotoOverlay
+import com.lsy223622.motionphotomanager.ui.screen.FlightLiveState
+import com.lsy223622.motionphotomanager.ui.screen.GridThumbnailCornerRadius
 import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoGrid
 import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoPreviewScreen
 import com.lsy223622.motionphotomanager.ui.screen.PhotoBoundsRegistry
@@ -157,6 +161,24 @@ class MainActivity : ComponentActivity() {
                 val orderedPhotos = remember(uiState.photos) {
                     sortPhotosByTimestampDesc(uiState.photos)
                 }
+                var closingFlight by remember { mutableStateOf<ClosingPhotoFlight?>(null) }
+                var openOverride by remember { mutableStateOf<FlightLiveState?>(null) }
+
+                fun openPhotoPreview(photo: MotionPhoto) {
+                    val activeClosing = closingFlight
+                    if (activeClosing != null && activeClosing.photo.id == photo.id) {
+                        val live = activeClosing.liveState
+                        openOverride = FlightLiveState(
+                            currentRect = live.currentRect,
+                            currentCornerDp = live.currentCornerDp,
+                            currentScrimAlpha = live.currentScrimAlpha
+                        )
+                        closingFlight = null
+                    } else {
+                        openOverride = null
+                    }
+                    viewModel.openPreview(photo)
+                }
 
                 Box(
                     modifier = Modifier
@@ -197,12 +219,13 @@ class MainActivity : ComponentActivity() {
                                 photos = orderedPhotos,
                                 selectedIds = uiState.selectedIds,
                                 activePreviewPhotoId = uiState.previewPhoto?.id,
+                                closingPhotoId = closingFlight?.photo?.id,
                                 boundsRegistry = boundsRegistry,
                                 isRefreshing = uiState.isLoading && uiState.photos.isNotEmpty(),
                                 onRefresh = { viewModel.loadPhotos() },
                                 onToggleSelection = { viewModel.toggleSelection(it) },
                                 onToggleDaySelection = { viewModel.toggleSelectionForIds(it) },
-                                onPreviewPhoto = { viewModel.openPreview(it) },
+                                onPreviewPhoto = { openPhotoPreview(it) },
                                 scrollState = gridScrollState,
                                 bottomContentPadding = PhotoGridBottomClearance,
                                 modifier = Modifier.padding(innerPadding)
@@ -225,6 +248,18 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    closingFlight?.let { flight ->
+                        ClosingPhotoOverlay(
+                            flight = flight,
+                            boundsRegistry = boundsRegistry,
+                            onFinished = {
+                                if (closingFlight?.id == flight.id) {
+                                    closingFlight = null
+                                }
+                            }
+                        )
+                    }
+
                     uiState.previewPhoto?.let { photo ->
                         MotionPhotoPreviewScreen(
                             photos = orderedPhotos,
@@ -233,8 +268,15 @@ class MainActivity : ComponentActivity() {
                             previewVideoPath = uiState.previewVideoPath,
                             isLoading = uiState.isPreviewLoading,
                             boundsRegistry = boundsRegistry,
+                            initialStartRect = openOverride?.currentRect,
+                            initialStartCornerDp = openOverride?.currentCornerDp ?: GridThumbnailCornerRadius.value,
+                            initialStartScrimAlpha = openOverride?.currentScrimAlpha ?: 0f,
                             onPrepareVideo = { viewModel.preparePreviewVideo(it) },
-                            onDismissComplete = { viewModel.closePreview() },
+                            onStartClosing = { flight ->
+                                closingFlight = flight
+                                openOverride = null
+                                viewModel.closePreview()
+                            },
                             onToggleSelection = { viewModel.toggleSelection(it) },
                             onPhotoChanged = { viewModel.openPreview(it) }
                         )
@@ -245,7 +287,7 @@ class MainActivity : ComponentActivity() {
                         onStartProcessing = { viewModel.startProcessing(trashLauncher) },
                         onStopProcessing = { viewModel.requestStopProcessing() },
                         onSetConfirming = { viewModel.setConfirming(it) },
-                        onPreviewPhoto = { viewModel.openPreview(it) },
+                        onPreviewPhoto = { openPhotoPreview(it) },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = FloatingConsoleBottomPadding, start = 16.dp, end = 16.dp)
