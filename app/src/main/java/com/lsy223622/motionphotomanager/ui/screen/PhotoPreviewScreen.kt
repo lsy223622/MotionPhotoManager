@@ -14,6 +14,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -58,6 +59,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
@@ -590,11 +592,27 @@ internal fun MotionPhotoPreviewScreen(
                                     if (isDraggingToDismiss) {
                                         isDraggingToDismiss = false
                                     }
-                                    val newScale = (scale.value * zoom).coerceIn(1f, 4f)
-                                    val maxOffsetX = ((containerSize.width * (newScale - 1f)) / 2f).coerceAtLeast(0f)
-                                    val maxOffsetY = ((containerSize.height * (newScale - 1f)) / 2f).coerceAtLeast(0f)
-                                    val targetX = if (newScale <= 1.01f) 0f else (offsetX.value + pan.x).coerceIn(-maxOffsetX, maxOffsetX)
-                                    val targetY = if (newScale <= 1.01f) 0f else (offsetY.value + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
+                                    val oldScale = scale.value
+                                    val newScale = (oldScale * zoom).coerceIn(1f, 4f)
+                                    val scaleRatio = if (oldScale > 0f) newScale / oldScale else 1f
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    val (maxOffsetX, maxOffsetY) = computeZoomBounds(
+                                        containerSize = containerSize,
+                                        photoAspectRatio = photoAspectRatio,
+                                        targetScale = newScale
+                                    )
+                                    val (targetX, targetY) = if (newScale <= 1.01f) {
+                                        0f to 0f
+                                    } else if (centroid != Offset.Unspecified && containerSize.width > 0 && containerSize.height > 0) {
+                                        val relX = centroid.x - containerSize.width / 2f
+                                        val relY = centroid.y - containerSize.height / 2f
+                                        val rawX = relX - (relX - offsetX.value) * scaleRatio + pan.x
+                                        val rawY = relY - (relY - offsetY.value) * scaleRatio + pan.y
+                                        rawX.coerceIn(-maxOffsetX, maxOffsetX) to rawY.coerceIn(-maxOffsetY, maxOffsetY)
+                                    } else {
+                                        (offsetX.value + pan.x).coerceIn(-maxOffsetX, maxOffsetX) to
+                                            (offsetY.value + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
+                                    }
                                     if (isActivePage) {
                                         isActivePageZoomed = newScale > 1.01f
                                         activeZoomScale = newScale
@@ -710,8 +728,12 @@ internal fun MotionPhotoPreviewScreen(
                     }
                     .pointerInput(isActivePage, previewVideoPath) {
                         detectTapGestures(
-                            onDoubleTap = {
+                            onDoubleTap = { tapOffset ->
                                 coroutineScope.launch {
+                                    val zoomSpring = spring<Float>(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
                                     if (scale.value > 1.1f) {
                                         if (isActivePage) {
                                             isActivePageZoomed = false
@@ -719,15 +741,33 @@ internal fun MotionPhotoPreviewScreen(
                                             activeZoomOffsetX = 0f
                                             activeZoomOffsetY = 0f
                                         }
-                                        launch { scale.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                        launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                        launch { offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        launch { scale.animateTo(1f, zoomSpring) }
+                                        launch { offsetX.animateTo(0f, zoomSpring) }
+                                        launch { offsetY.animateTo(0f, zoomSpring) }
                                     } else {
+                                        val targetScale = 2.5f
+                                        val (maxOffsetX, maxOffsetY) = computeZoomBounds(
+                                            containerSize = containerSize,
+                                            photoAspectRatio = photoAspectRatio,
+                                            targetScale = targetScale
+                                        )
+                                        val (targetX, targetY) = if (containerSize.width > 0 && containerSize.height > 0) {
+                                            val relX = tapOffset.x - containerSize.width / 2f
+                                            val relY = tapOffset.y - containerSize.height / 2f
+                                            (relX * (1f - targetScale)).coerceIn(-maxOffsetX, maxOffsetX) to
+                                                (relY * (1f - targetScale)).coerceIn(-maxOffsetY, maxOffsetY)
+                                        } else {
+                                            0f to 0f
+                                        }
                                         if (isActivePage) {
                                             isActivePageZoomed = true
-                                            activeZoomScale = 2.5f
+                                            activeZoomScale = targetScale
+                                            activeZoomOffsetX = targetX
+                                            activeZoomOffsetY = targetY
                                         }
-                                        scale.animateTo(2.5f, spring(stiffness = Spring.StiffnessMediumLow))
+                                        launch { scale.animateTo(targetScale, zoomSpring) }
+                                        launch { offsetX.animateTo(targetX, zoomSpring) }
+                                        launch { offsetY.animateTo(targetY, zoomSpring) }
                                     }
                                 }
                             },
@@ -1383,6 +1423,24 @@ private fun FlyingHeroPhoto(
                 }
         )
     }
+}
+
+private fun computeZoomBounds(
+    containerSize: IntSize,
+    photoAspectRatio: Float,
+    targetScale: Float
+): Pair<Float, Float> {
+    if (containerSize.width <= 0 || containerSize.height <= 0 || targetScale <= 1f) {
+        return 0f to 0f
+    }
+    val renderedRect = computePreviewTargetRect(
+        viewportSize = containerSize,
+        photoAspectRatio = photoAspectRatio,
+        verticalOffsetPx = 0f
+    )
+    val maxOffsetX = ((renderedRect.width * targetScale - containerSize.width) / 2f).coerceAtLeast(0f)
+    val maxOffsetY = ((renderedRect.height * targetScale - containerSize.height) / 2f).coerceAtLeast(0f)
+    return maxOffsetX to maxOffsetY
 }
 
 private fun resolvePhotoAspectRatio(photo: MotionPhoto): Float {
