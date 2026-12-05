@@ -93,6 +93,7 @@ class MotionPhotoRepository(private val context: Context) {
             val dateModifiedColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_MODIFIED)
             val widthColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
             val heightColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
+            val reusableBuffer = ByteArray(FAST_SCAN_CHUNK_BYTES)
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idColumn)
@@ -104,7 +105,7 @@ class MotionPhotoRepository(private val context: Context) {
                 val height = cursor.getInt(heightColumn)
                 val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
 
-                val videoOffset = findVideoOffset(uri)
+                val videoOffset = findVideoOffset(uri, reusableBuffer)
                 if (videoOffset > 0L) {
                     motionPhotos.add(
                         MotionPhoto(
@@ -129,6 +130,7 @@ class MotionPhotoRepository(private val context: Context) {
         try {
             val previewFile = File(context.cacheDir, "preview_${photo.id}.mp4")
             if (previewFile.exists() && previewFile.length() > 0L) {
+                previewFile.setLastModified(System.currentTimeMillis())
                 return@withContext previewFile.absolutePath
             }
 
@@ -153,7 +155,12 @@ class MotionPhotoRepository(private val context: Context) {
                 }
             } ?: return@withContext null
 
-            if (previewFile.length() > 0L) previewFile.absolutePath else null
+            if (previewFile.length() > 0L) {
+                trimPreviewVideoCache(maxFiles = MAX_PREVIEW_CACHE_FILES)
+                previewFile.absolutePath
+            } else {
+                null
+            }
         } catch (e: Exception) {
             Log.e(tag, "Error preparing preview for ${photo.uri}", e)
             null
@@ -409,12 +416,39 @@ class MotionPhotoRepository(private val context: Context) {
         return context.contentResolver.update(uri, values, null, null) > 0
     }
 
-    private fun findVideoOffset(uri: Uri): Long {
+    private fun trimPreviewVideoCache(maxFiles: Int) {
+        val cachedFiles = context.cacheDir.listFiles { file ->
+            file.isFile && file.name.startsWith("preview_") && file.name.endsWith(".mp4")
+        } ?: return
+        if (cachedFiles.size <= maxFiles) return
+
+        cachedFiles
+            .sortedByDescending { it.lastModified() }
+            .drop(maxFiles)
+            .forEach { staleFile -> runCatching { staleFile.delete() } }
+    }
+
+    private fun findVideoOffset(uri: Uri, sharedBuffer: ByteArray? = null): Long {
         try {
-            val metadataText = readMetadataText(uri)
-            if (metadataText.isNotEmpty()) {
-                extractMicroVideoOffset(metadataText)?.let { return it }
-                extractVideoItemLength(metadataText)?.let { return it }
+            val buffer = sharedBuffer ?: ByteArray(FAST_SCAN_CHUNK_BYTES)
+            val resolver = context.contentResolver
+
+            val headText = resolver.openInputStream(uri)?.use { input ->
+                val read = readChunk(input, buffer, buffer.size)
+                if (read > 0) String(buffer, 0, read, StandardCharsets.ISO_8859_1) else ""
+            } ?: ""
+            if (headText.isNotEmpty()) {
+                extractVideoOffsetFromText(headText)?.let { return it }
+            }
+
+            val tailText = readTailChunk(uri, buffer)
+            if (tailText.isNotEmpty()) {
+                extractVideoOffsetFromText(tailText)?.let { return it }
+            }
+
+            val fallbackText = readMetadataText(uri)
+            if (fallbackText.isNotEmpty()) {
+                extractVideoOffsetFromText(fallbackText)?.let { return it }
             }
         } catch (e: Exception) {
             Log.e(tag, "Error finding video offset for $uri", e)
@@ -422,12 +456,46 @@ class MotionPhotoRepository(private val context: Context) {
         return -1L
     }
 
+    private fun extractVideoOffsetFromText(text: String): Long? {
+        extractMicroVideoOffset(text)?.let { return it }
+        return extractVideoItemLength(text)
+    }
+
+    private fun readTailChunk(uri: Uri, buffer: ByteArray): String {
+        val resolver = context.contentResolver
+        return resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+            val total = afd.length
+            if (total <= 0L) return@use ""
+            val tailSize = minOf(buffer.size.toLong(), total).toInt()
+            val toSkip = total - tailSize
+            afd.createInputStream().use { input ->
+                val seeked = runCatching {
+                    input.channel.position(toSkip)
+                    true
+                }.getOrDefault(false)
+                if (!seeked && !skipFully(input, toSkip)) return@use ""
+                val read = readChunk(input, buffer, tailSize)
+                if (read > 0) String(buffer, 0, read, StandardCharsets.ISO_8859_1) else ""
+            }
+        } ?: ""
+    }
+
+    private fun readChunk(input: java.io.InputStream, buffer: ByteArray, maxBytes: Int): Int {
+        var totalRead = 0
+        while (totalRead < maxBytes) {
+            val read = input.read(buffer, totalRead, maxBytes - totalRead)
+            if (read == -1) break
+            totalRead += read
+        }
+        return totalRead
+    }
+
     private fun readMetadataText(uri: Uri): String {
         val maxChunk = 1024 * 1024
         val resolver = context.contentResolver
         val head = resolver.openInputStream(uri)?.use { input ->
             val buffer = ByteArray(maxChunk)
-            val read = input.read(buffer)
+            val read = readChunk(input, buffer, maxChunk)
             if (read > 0) String(buffer, 0, read, StandardCharsets.ISO_8859_1) else ""
         } ?: ""
 
@@ -438,7 +506,11 @@ class MotionPhotoRepository(private val context: Context) {
             val input = afd.createInputStream()
             input.use {
                 val toSkip = total - tailSize
-                if (!skipFully(it, toSkip)) return@use ""
+                val seeked = runCatching {
+                    it.channel.position(toSkip)
+                    true
+                }.getOrDefault(false)
+                if (!seeked && !skipFully(it, toSkip)) return@use ""
                 val out = ByteArrayOutputStream(tailSize)
                 val buffer = ByteArray(8192)
                 var remaining = tailSize
@@ -453,6 +525,11 @@ class MotionPhotoRepository(private val context: Context) {
         } ?: ""
 
         return if (tail.isNotEmpty()) "$head\n$tail" else head
+    }
+
+    private companion object {
+        const val FAST_SCAN_CHUNK_BYTES = 64 * 1024
+        const val MAX_PREVIEW_CACHE_FILES = 20
     }
 
     private fun extractMicroVideoOffset(text: String): Long? {
