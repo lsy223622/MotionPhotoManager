@@ -953,11 +953,13 @@ internal fun ClosingPhotoOverlay(
     onFinished: () -> Unit
 ) {
     val progress = remember(flight.id) { Animatable(0f) }
+    val dockTolerancePx = with(LocalDensity.current) { 12.dp.toPx() }
     var lastValidDestRect by remember(flight.id) {
         mutableStateOf(boundsRegistry.getBounds(flight.photo.id))
     }
     var clippedBelowTopBar by remember(flight.id) {
-        mutableStateOf(boundsRegistry.gridTopY > 0f && flight.startRect.top >= boundsRegistry.gridTopY)
+        val initialClipY = boundsRegistry.resolveTopChromeClipY(dockTolerancePx)
+        mutableStateOf(initialClipY > 0f && flight.startRect.top >= initialClipY)
     }
 
     LaunchedEffect(flight.id) {
@@ -998,7 +1000,7 @@ internal fun ClosingPhotoOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .drawWithContent {
-                    val clipTop = boundsRegistry.gridTopY
+                    val clipTop = boundsRegistry.resolveTopChromeClipY(dockTolerancePx)
                     if (clippedBelowTopBar && clipTop > 0f) {
                         clipRect(top = clipTop) {
                             this@drawWithContent.drawContent()
@@ -1026,8 +1028,8 @@ internal fun ClosingPhotoOverlay(
                         } else {
                             flight.startRect
                         }
-                        val gridTopY = boundsRegistry.gridTopY
-                        if (!clippedBelowTopBar && gridTopY > 0f && rect.top >= gridTopY) {
+                        val topChromeClipY = boundsRegistry.resolveTopChromeClipY(dockTolerancePx)
+                        if (!clippedBelowTopBar && topChromeClipY > 0f && rect.top >= topChromeClipY) {
                             clippedBelowTopBar = true
                         }
                         val cornerDp = lerpFloat(flight.startCornerDp, GridThumbnailCornerRadius.value, t)

@@ -50,6 +50,7 @@ internal class PhotoBoundsRegistry {
     var gridTopY: Float = 0f
         private set
     private val boundsByPhotoId = HashMap<Long, Rect>()
+    private val stickyHeaderBounds = HashMap<String, Pair<Float, Float>>()
 
     fun updateRootCoordinates(coords: LayoutCoordinates) {
         if (coords.isAttached) {
@@ -62,6 +63,29 @@ internal class PhotoBoundsRegistry {
         if (coords.isAttached) {
             gridTopY = (coords.positionInRoot().y - rootOrigin.y).coerceAtLeast(0f)
         }
+    }
+
+    fun updateStickyHeaderCoordinates(dateKey: String, coords: LayoutCoordinates) {
+        if (coords.isAttached) {
+            val top = coords.positionInRoot().y - rootOrigin.y
+            val bottom = top + coords.size.height
+            stickyHeaderBounds[dateKey] = top to bottom
+        }
+    }
+
+    fun removeStickyHeader(dateKey: String) {
+        stickyHeaderBounds.remove(dateKey)
+    }
+
+    fun resolveTopChromeClipY(dockTolerancePx: Float): Float {
+        var clipY = gridTopY
+        val dockLimit = gridTopY + dockTolerancePx
+        stickyHeaderBounds.values.forEach { (top, bottom) ->
+            if (top <= dockLimit && bottom > clipY) {
+                clipY = bottom
+            }
+        }
+        return clipY
     }
 
     fun updateItemCoordinates(photoId: Long, coords: LayoutCoordinates) {

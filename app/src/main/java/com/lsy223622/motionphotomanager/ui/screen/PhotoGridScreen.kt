@@ -121,11 +121,19 @@ internal fun MotionPhotoGrid(
                 }
 
                 stickyHeader(key = "header_${group.dateKey}") {
+                    DisposableEffect(group.dateKey) {
+                        onDispose {
+                            boundsRegistry.removeStickyHeader(group.dateKey)
+                        }
+                    }
                     DateGroupHeader(
                         title = group.title,
                         count = group.photos.size,
                         state = dayCheckState,
-                        onToggle = { onToggleDaySelection(group.photoIds) }
+                        onToggle = { onToggleDaySelection(group.photoIds) },
+                        modifier = Modifier.onGloballyPositioned {
+                            boundsRegistry.updateStickyHeaderCoordinates(group.dateKey, it)
+                        }
                     )
                 }
 
@@ -172,10 +180,11 @@ private fun DateGroupHeader(
     title: String,
     count: Int,
     state: CircleCheckState,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
         tonalElevation = 2.dp
     ) {
