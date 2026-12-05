@@ -11,8 +11,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,6 +60,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +94,7 @@ import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoPreviewScreen
 import com.lsy223622.motionphotomanager.ui.screen.PhotoBoundsRegistry
 import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByTimestampDesc
 import com.lsy223622.motionphotomanager.ui.theme.MotionPhotoManagerTheme
+import kotlinx.coroutines.launch
 import android.graphics.Color as AndroidColor
 
 private val FloatingConsoleBottomPadding = 32.dp
@@ -168,13 +173,44 @@ class MainActivity : ComponentActivity() {
                 var openOverride by remember { mutableStateOf<FlightLiveState?>(null) }
                 var isPreviewImmersive by remember { mutableStateOf(false) }
                 var isPreviewMuted by remember { mutableStateOf(true) }
-                var isPreviewDetailsExpanded by remember { mutableStateOf(false) }
+                val previewDetailsProgress = remember { Animatable(0f) }
+                val detailsScope = rememberCoroutineScope()
+                var previewDetailsTravelPx by remember { mutableIntStateOf(1) }
                 var previewDetailsClearancePx by remember { mutableIntStateOf(0) }
+
+                val animateDetailsTo: (Boolean) -> Unit = { expand ->
+                    if (expand) isPreviewImmersive = false
+                    detailsScope.launch {
+                        previewDetailsProgress.animateTo(
+                            targetValue = if (expand) 1f else 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
+                    }
+                }
+                val dragDetailsBy: (Float) -> Unit = { deltaY ->
+                    val travel = previewDetailsTravelPx.coerceAtLeast(1).toFloat()
+                    val next = (previewDetailsProgress.value - deltaY / travel).coerceIn(0f, 1f)
+                    if (next > 0.02f && isPreviewImmersive) {
+                        isPreviewImmersive = false
+                    }
+                    detailsScope.launch { previewDetailsProgress.snapTo(next) }
+                }
+                val settleDetailsDrag: (Float) -> Unit = { velocityY ->
+                    val targetExpand = when {
+                        velocityY < -700f -> true
+                        velocityY > 700f -> false
+                        else -> previewDetailsProgress.value >= 0.4f
+                    }
+                    animateDetailsTo(targetExpand)
+                }
 
                 LaunchedEffect(uiState.previewPhoto == null) {
                     if (uiState.previewPhoto == null) {
                         isPreviewImmersive = false
-                        isPreviewDetailsExpanded = false
+                        previewDetailsProgress.snapTo(0f)
                     }
                 }
 
@@ -288,14 +324,14 @@ class MainActivity : ComponentActivity() {
                             initialStartScrimAlpha = openOverride?.currentScrimAlpha ?: 0f,
                             isImmersive = isPreviewImmersive,
                             isMuted = isPreviewMuted,
-                            isDetailsExpanded = isPreviewDetailsExpanded,
+                            detailsProgress = previewDetailsProgress.value,
                             detailsBottomClearancePx = previewDetailsClearancePx,
                             onUpdatePreviewWindow = { current, neighbors ->
                                 viewModel.updatePreviewWindow(current, neighbors)
                             },
                             onStartClosing = { flight ->
                                 isPreviewImmersive = false
-                                isPreviewDetailsExpanded = false
+                                detailsScope.launch { previewDetailsProgress.snapTo(0f) }
                                 closingFlight = flight
                                 openOverride = null
                                 viewModel.closePreview()
@@ -304,12 +340,9 @@ class MainActivity : ComponentActivity() {
                             onPhotoChanged = { viewModel.openPreview(it) },
                             onToggleImmersive = { isPreviewImmersive = !isPreviewImmersive },
                             onToggleMute = { isPreviewMuted = !isPreviewMuted },
-                            onSetDetailsExpanded = { expanded ->
-                                isPreviewDetailsExpanded = expanded
-                                if (expanded) {
-                                    isPreviewImmersive = false
-                                }
-                            }
+                            onDragDetails = dragDetailsBy,
+                            onSettleDetails = settleDetailsDrag,
+                            onSetDetailsExpanded = animateDetailsTo
                         )
                     }
 
@@ -320,9 +353,13 @@ class MainActivity : ComponentActivity() {
                         onSetConfirming = { viewModel.setConfirming(it) },
                         onPreviewPhoto = { openPhotoPreview(it) },
                         isImmersiveInPreview = isPreviewImmersive,
-                        isDetailsExpandedInPreview = isPreviewDetailsExpanded,
-                        onDismissDetails = { isPreviewDetailsExpanded = false },
-                        onExpandedDetailsHeightChanged = { previewDetailsClearancePx = it },
+                        detailsProgressInPreview = previewDetailsProgress.value,
+                        onDragDetails = dragDetailsBy,
+                        onSettleDetails = settleDetailsDrag,
+                        onExpandedDetailsHeightChanged = { totalPx, travelPx ->
+                            previewDetailsClearancePx = totalPx
+                            previewDetailsTravelPx = travelPx
+                        },
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }

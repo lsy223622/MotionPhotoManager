@@ -22,7 +22,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,7 +68,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -89,6 +94,7 @@ import com.lsy223622.motionphotomanager.ui.UiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class ConsoleMode {
@@ -122,27 +128,31 @@ fun BottomFloatingConsole(
     onSetConfirming: (Boolean) -> Unit,
     onPreviewPhoto: (MotionPhoto) -> Unit,
     isImmersiveInPreview: Boolean = false,
-    isDetailsExpandedInPreview: Boolean = false,
-    onDismissDetails: () -> Unit = {},
-    onExpandedDetailsHeightChanged: (Int) -> Unit = {},
+    detailsProgressInPreview: Float = 0f,
+    onDragDetails: (Float) -> Unit = {},
+    onSettleDetails: (Float) -> Unit = {},
+    onExpandedDetailsHeightChanged: (totalHeightPx: Int, travelHeightPx: Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val isSelecting = uiState.selectedIds.isNotEmpty() && !uiState.isProcessing
     val showExpandedConsole = isSelecting || uiState.isProcessing
     val previewPhotoId = uiState.previewPhoto?.id
     val isInPreview = previewPhotoId != null
-    val isDetailsOpen = isInPreview && isDetailsExpandedInPreview
-    val isHiddenInPreview = isInPreview && ((!showExpandedConsole && !isDetailsOpen) || isImmersiveInPreview)
-    val isFilmstripMode = isInPreview && (showExpandedConsole || isDetailsOpen)
+    val effectiveDetailsProgress = if (isInPreview) detailsProgressInPreview.coerceIn(0f, 1f) else 0f
+    val isDetailsVisible = effectiveDetailsProgress > 0.005f
+    val isHiddenInPreview = isInPreview && ((!showExpandedConsole && !isDetailsVisible) || isImmersiveInPreview)
+    val isFilmstripMode = isInPreview && (showExpandedConsole || isDetailsVisible)
     val density = LocalDensity.current
     val thumbItemWidthPx = with(density) { 44.dp.roundToPx() }
     val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
     val detailsContentHeight = 264.dp
+    val detailsExtraHeight = detailsContentHeight + if (showExpandedConsole) 0.dp else navBarBottom
     val targetExpandedDetailsHeightPx = with(density) {
         ((if (showExpandedConsole) 68.dp else 0.dp) + detailsContentHeight + navBarBottom).roundToPx()
     }
-    LaunchedEffect(targetExpandedDetailsHeightPx) {
-        onExpandedDetailsHeightChanged(targetExpandedDetailsHeightPx)
+    val detailsTravelPx = with(density) { detailsExtraHeight.roundToPx().coerceAtLeast(1) }
+    LaunchedEffect(targetExpandedDetailsHeightPx, detailsTravelPx) {
+        onExpandedDetailsHeightChanged(targetExpandedDetailsHeightPx, detailsTravelPx)
     }
     val morphSpringDp = spring<Dp>(
         dampingRatio = Spring.DampingRatioNoBouncy,
@@ -177,45 +187,38 @@ fun BottomFloatingConsole(
         animationSpec = morphSpringDp,
         label = "ConsoleOuterBottomPadding"
     )
-    val consoleTopCornerRadius by animateDpAsState(
-        targetValue = when {
-            isDetailsOpen -> 20.dp
-            isFilmstripMode -> 0.dp
-            else -> 40.dp
-        },
-        animationSpec = morphSpringDp,
-        label = "ConsoleTopCornerRadius"
-    )
-    val consoleBottomCornerRadius by animateDpAsState(
+    val baseCornerRadius by animateDpAsState(
         targetValue = if (isFilmstripMode) 0.dp else 40.dp,
         animationSpec = morphSpringDp,
-        label = "ConsoleBottomCornerRadius"
+        label = "ConsoleBaseCornerRadius"
     )
+    val resolvedTopCorner = lerp(baseCornerRadius, 20.dp, effectiveDetailsProgress)
     val consoleElevation by animateDpAsState(
         targetValue = if (isFilmstripMode) 0.dp else 8.dp,
         animationSpec = morphSpringDp,
         label = "ConsoleElevation"
     )
-    val consoleSurfaceColor by animateColorAsState(
-        targetValue = when {
-            isDetailsOpen -> Color(0xFF161618)
-            isFilmstripMode -> Color.Transparent
-            else -> MaterialTheme.colorScheme.surfaceVariant
-        },
+    val baseSurfaceColor by animateColorAsState(
+        targetValue = if (isFilmstripMode) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant,
         animationSpec = tween(durationMillis = 220),
         label = "ConsoleSurfaceColor"
     )
-    val consoleHeight by animateDpAsState(
+    val resolvedSurfaceColor = lerp(baseSurfaceColor, Color(0xFF161618), effectiveDetailsProgress)
+    val baseConsoleHeight by animateDpAsState(
         targetValue = when {
-            isDetailsOpen && showExpandedConsole -> 68.dp + detailsContentHeight + navBarBottom
-            isDetailsOpen -> detailsContentHeight + navBarBottom
-            isFilmstripMode -> 68.dp + navBarBottom
+            isInPreview && showExpandedConsole -> 68.dp + navBarBottom
+            isInPreview -> 0.dp
             consoleMode == ConsoleMode.Idle -> collapsedConsoleHeight
             else -> 140.dp
         },
         animationSpec = morphSpringDp,
         label = "ConsoleHeight"
     )
+    val resolvedConsoleHeight = if (isInPreview) {
+        baseConsoleHeight + detailsExtraHeight * effectiveDetailsProgress
+    } else {
+        baseConsoleHeight
+    }
     val consoleTranslationY by animateDpAsState(
         targetValue = if (isHiddenInPreview) 140.dp else 0.dp,
         animationSpec = morphSpringDp,
@@ -226,6 +229,16 @@ fun BottomFloatingConsole(
         animationSpec = tween(durationMillis = 180),
         label = "ConsoleAlpha"
     )
+    val resolvedConsoleTranslationY = if (isInPreview && !showExpandedConsole && isDetailsVisible) {
+        0.dp
+    } else {
+        consoleTranslationY
+    }
+    val resolvedConsoleAlpha = if (isInPreview && !showExpandedConsole && isDetailsVisible) {
+        if (isImmersiveInPreview) 0f else effectiveDetailsProgress
+    } else {
+        consoleAlpha
+    }
     val bottomActionRowAlpha by animateFloatAsState(
         targetValue = if (isFilmstripMode) 0f else 1f,
         animationSpec = tween(durationMillis = 160),
@@ -246,15 +259,12 @@ fun BottomFloatingConsole(
         animationSpec = tween(durationMillis = 200),
         label = "SummaryLine2Color"
     )
-    val overflowEdgeColor by animateColorAsState(
-        targetValue = when {
-            isDetailsOpen -> Color(0xFF161618)
-            isFilmstripMode -> Color.Black
-            else -> MaterialTheme.colorScheme.surfaceVariant
-        },
+    val baseOverflowEdgeColor by animateColorAsState(
+        targetValue = if (isFilmstripMode) Color.Black else MaterialTheme.colorScheme.surfaceVariant,
         animationSpec = tween(durationMillis = 200),
         label = "OverflowEdgeColor"
     )
+    val resolvedOverflowEdgeColor = lerp(baseOverflowEdgeColor, Color(0xFF161618), effectiveDetailsProgress)
     val selectedBadgeProgress by animateFloatAsState(
         targetValue = if (isInPreview && showExpandedConsole) 1f else 0f,
         animationSpec = morphSpringFloat,
@@ -448,43 +458,67 @@ fun BottomFloatingConsole(
                 end = outerHorizontalPadding,
                 bottom = outerBottomPadding
             )
-            .height(consoleHeight)
+            .height(resolvedConsoleHeight)
             .graphicsLayer {
-                translationY = consoleTranslationY.toPx()
-                alpha = consoleAlpha
+                translationY = resolvedConsoleTranslationY.toPx()
+                alpha = resolvedConsoleAlpha
             }
             .then(
-                if (isDetailsOpen) {
-                    Modifier.pointerInput(isDetailsOpen) {
-                        var dragDy = 0f
-                        val dismissPx = 40.dp.toPx()
-                        detectVerticalDragGestures(
-                            onDragStart = { dragDy = 0f },
-                            onVerticalDrag = { _, dragAmount ->
-                                dragDy += dragAmount
-                            },
-                            onDragEnd = {
-                                if (dragDy > dismissPx) {
-                                    onDismissDetails()
+                if (isInPreview && !isImmersiveInPreview) {
+                    Modifier.pointerInput(isInPreview, isImmersiveInPreview) {
+                        val touchSlop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var isVerticalDrag = false
+                            var isHorizontalLocked = false
+                            val velocityTracker = VelocityTracker()
+
+                            do {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull() ?: continue
+                                if (change.isConsumed) continue
+                                val delta = change.positionChange()
+
+                                if (!isVerticalDrag && !isHorizontalLocked) {
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+                                    if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.15f) {
+                                        isVerticalDrag = true
+                                        onDragDetails(totalDy)
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        change.consume()
+                                    } else if (abs(totalDx) > touchSlop) {
+                                        isHorizontalLocked = true
+                                    }
+                                } else if (isVerticalDrag) {
+                                    onDragDetails(delta.y)
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    change.consume()
                                 }
+                            } while (event.changes.any { it.pressed })
+
+                            if (isVerticalDrag) {
+                                onSettleDetails(velocityTracker.calculateVelocity().y)
                             }
-                        )
+                        }
                     }
                 } else {
                     Modifier
                 }
             ),
-        shape = if (isDetailsOpen) {
+        shape = if (isDetailsVisible) {
             RoundedCornerShape(
-                topStart = consoleTopCornerRadius,
-                topEnd = consoleTopCornerRadius,
-                bottomEnd = consoleBottomCornerRadius,
-                bottomStart = consoleBottomCornerRadius
+                topStart = resolvedTopCorner,
+                topEnd = resolvedTopCorner,
+                bottomEnd = baseCornerRadius,
+                bottomStart = baseCornerRadius
             )
         } else {
-            ContinuousRoundedRectangle(consoleBottomCornerRadius)
+            ContinuousRoundedRectangle(baseCornerRadius)
         },
-        color = consoleSurfaceColor,
+        color = resolvedSurfaceColor,
         tonalElevation = consoleElevation,
         shadowElevation = consoleElevation
     ) {
@@ -718,8 +752,8 @@ fun BottomFloatingConsole(
                                         .background(
                                             Brush.horizontalGradient(
                                                 colors = listOf(
-                                                    overflowEdgeColor,
-                                                    overflowEdgeColor.copy(alpha = 0f)
+                                                    resolvedOverflowEdgeColor,
+                                                    resolvedOverflowEdgeColor.copy(alpha = 0f)
                                                 )
                                             )
                                         )
@@ -734,8 +768,8 @@ fun BottomFloatingConsole(
                                         .background(
                                             Brush.horizontalGradient(
                                                 colors = listOf(
-                                                    overflowEdgeColor.copy(alpha = 0f),
-                                                    overflowEdgeColor
+                                                    resolvedOverflowEdgeColor.copy(alpha = 0f),
+                                                    resolvedOverflowEdgeColor
                                                 )
                                             )
                                         )
@@ -757,9 +791,7 @@ fun BottomFloatingConsole(
                                         y = listTop + (thumbnailHeightPx - it.height) / 2
                                     ) {
                                         alpha = badgeProgress
-                                        translationY = (1f - badgeProgress) * 44.dp.toPx()
-                                        scaleX = 1f + (1f - badgeProgress) * 0.2f
-                                        scaleY = 1f + (1f - badgeProgress) * 0.2f
+                                        translationX = (1f - badgeProgress) * (badgeWidth + badgeGapPx).toFloat()
                                     }
                                 }
                             }
@@ -777,22 +809,22 @@ fun BottomFloatingConsole(
                 }
             }
 
-            AnimatedVisibility(
-                visible = isDetailsOpen,
-                enter = fadeIn(animationSpec = tween(durationMillis = 200)),
-                exit = fadeOut(animationSpec = tween(durationMillis = 140)),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (showExpandedConsole) 68.dp else 0.dp)
-            ) {
-                uiState.previewPhoto?.let { photo ->
-                    PhotoDetailsContent(
-                        photo = photo,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .padding(bottom = navBarBottom + 12.dp)
-                    )
+            if (isDetailsVisible) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = if (showExpandedConsole) 68.dp else 0.dp)
+                        .graphicsLayer { alpha = effectiveDetailsProgress }
+                ) {
+                    uiState.previewPhoto?.let { photo ->
+                        PhotoDetailsContent(
+                            photo = photo,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = navBarBottom + 12.dp)
+                        )
+                    }
                 }
             }
 

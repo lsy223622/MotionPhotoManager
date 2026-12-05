@@ -4,14 +4,21 @@ import android.app.Activity
 import android.media.MediaPlayer
 import android.view.Surface
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.AndroidEmbeddedExternalSurface
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -25,6 +32,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
@@ -35,12 +43,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,6 +72,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -131,7 +145,7 @@ internal fun MotionPhotoPreviewScreen(
     initialStartScrimAlpha: Float = 0f,
     isImmersive: Boolean = false,
     isMuted: Boolean = true,
-    isDetailsExpanded: Boolean = false,
+    detailsProgress: Float = 0f,
     detailsBottomClearancePx: Int = 0,
     onUpdatePreviewWindow: (MotionPhoto, List<MotionPhoto>) -> Unit,
     onStartClosing: (ClosingPhotoFlight) -> Unit,
@@ -139,6 +153,8 @@ internal fun MotionPhotoPreviewScreen(
     onPhotoChanged: (MotionPhoto) -> Unit,
     onToggleImmersive: () -> Unit = {},
     onToggleMute: () -> Unit = {},
+    onDragDetails: (Float) -> Unit = {},
+    onSettleDetails: (Float) -> Unit = {},
     onSetDetailsExpanded: (Boolean) -> Unit = {}
 ) {
     val photo = currentPhoto ?: return
@@ -235,14 +251,14 @@ internal fun MotionPhotoPreviewScreen(
     var activeZoomOffsetX by remember(currentPhoto.id) { mutableFloatStateOf(0f) }
     var activeZoomOffsetY by remember(currentPhoto.id) { mutableFloatStateOf(0f) }
     var topBarHeightPx by remember { mutableIntStateOf(0) }
-    val detailsProgress by animateFloatAsState(
-        targetValue = if (isDetailsExpanded) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "PreviewDetailsProgress"
-    )
+    val isDetailsOpen = detailsProgress > 0.05f
+    var isAllPhotosStripExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isImmersive, isDetailsOpen) {
+        if (isImmersive || isDetailsOpen) {
+            isAllPhotosStripExpanded = false
+        }
+    }
 
     fun dismissProgress(): Float {
         return if (dragOffsetY > 0f) {
@@ -318,6 +334,7 @@ internal fun MotionPhotoPreviewScreen(
         pressPlay = false
         isDraggingToDismiss = false
         isOpeningPointerDown = false
+        isAllPhotosStripExpanded = false
         insetsController.show(WindowInsetsCompat.Type.systemBars())
         insetsController.isAppearanceLightStatusBars = !darkTheme
         insetsController.isAppearanceLightNavigationBars = !darkTheme
@@ -424,7 +441,11 @@ internal fun MotionPhotoPreviewScreen(
     val isSelected = selectedIds.contains(activePhoto.id)
 
     BackHandler {
-        if (isDetailsExpanded) {
+        if (isAllPhotosStripExpanded) {
+            isAllPhotosStripExpanded = false
+            return@BackHandler
+        }
+        if (isDetailsOpen) {
             onSetDetailsExpanded(false)
             return@BackHandler
         }
@@ -686,14 +707,12 @@ internal fun MotionPhotoPreviewScreen(
                 }
 
                 val gestureModifier = Modifier
-                    .pointerInput(pagePhoto.id, isActivePage, isDetailsExpanded) {
+                    .pointerInput(pagePhoto.id, isActivePage, isDetailsOpen) {
                         val touchSlop = viewConfiguration.touchSlop
-                        val detailsSwipeThresholdPx = with(density) { 44.dp.toPx() }
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             var totalDx = 0f
                             var totalDy = 0f
-                            var detailsDragDy = 0f
                             var dragMode = PreviewDragMode.None
                             val velocityTracker = VelocityTracker()
 
@@ -751,17 +770,19 @@ internal fun MotionPhotoPreviewScreen(
                                     if (dragMode == PreviewDragMode.None) {
                                         totalDx += delta.x
                                         totalDy += delta.y
-                                        if (totalDy < -touchSlop && abs(totalDy) > abs(totalDx) * 1.15f && !isDetailsExpanded) {
+                                        if (totalDy < -touchSlop && abs(totalDy) > abs(totalDx) * 1.15f) {
                                             dragMode = PreviewDragMode.Details
-                                            detailsDragDy = totalDy
+                                            isAllPhotosStripExpanded = false
+                                            onDragDetails(totalDy)
                                             velocityTracker.addPosition(change.uptimeMillis, change.position)
                                             change.consume()
                                         } else if (totalDy > touchSlop && abs(totalDy) > abs(totalDx) * 1.2f) {
-                                            if (isDetailsExpanded) {
+                                            if (isDetailsOpen) {
                                                 dragMode = PreviewDragMode.Details
-                                                detailsDragDy = totalDy
+                                                onDragDetails(totalDy)
                                             } else {
                                                 dragMode = PreviewDragMode.Dismiss
+                                                isAllPhotosStripExpanded = false
                                                 isDraggingToDismiss = true
                                                 togglePlay = false
                                                 pressPlay = false
@@ -779,7 +800,7 @@ internal fun MotionPhotoPreviewScreen(
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
                                         change.consume()
                                     } else if (dragMode == PreviewDragMode.Details) {
-                                        detailsDragDy += delta.y
+                                        onDragDetails(delta.y)
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
                                         change.consume()
                                     }
@@ -787,12 +808,7 @@ internal fun MotionPhotoPreviewScreen(
                             } while (event.changes.any { it.pressed })
 
                             if (dragMode == PreviewDragMode.Details) {
-                                val velocityY = velocityTracker.calculateVelocity().y
-                                if (!isDetailsExpanded && (detailsDragDy < -detailsSwipeThresholdPx || velocityY < -800f)) {
-                                    onSetDetailsExpanded(true)
-                                } else if (isDetailsExpanded && (detailsDragDy > detailsSwipeThresholdPx || velocityY > 800f)) {
-                                    onSetDetailsExpanded(false)
-                                }
+                                onSettleDetails(velocityTracker.calculateVelocity().y)
                             } else if (dragMode == PreviewDragMode.Dismiss) {
                                 val velocityY = velocityTracker.calculateVelocity().y
                                 val shouldDismiss = dragOffsetY > dismissThresholdPx ||
@@ -866,15 +882,15 @@ internal fun MotionPhotoPreviewScreen(
                             }
                         }
                     }
-                    .pointerInput(isActivePage, pageVideoPath, isDetailsExpanded) {
+                    .pointerInput(isActivePage, pageVideoPath, isDetailsOpen, isAllPhotosStripExpanded) {
                         var suppressNextTap = false
                         detectTapGestures(
                             onTap = {
                                 if (!suppressNextTap && phase == PreviewPhase.Settled && !isDraggingToDismiss) {
-                                    if (isDetailsExpanded) {
-                                        onSetDetailsExpanded(false)
-                                    } else {
-                                        onToggleImmersive()
+                                    when {
+                                        isAllPhotosStripExpanded -> isAllPhotosStripExpanded = false
+                                        isDetailsOpen -> onSetDetailsExpanded(false)
+                                        else -> onToggleImmersive()
                                     }
                                 }
                             },
@@ -1134,28 +1150,55 @@ internal fun MotionPhotoPreviewScreen(
         }
 
         val controlsEnabled = phase == PreviewPhase.Settled && !isDraggingToDismiss && !isImmersive
-        PreviewTopBar(
-            photoName = activePhoto.name,
-            pageIndicator = "${pagerState.currentPage + 1} / ${photos.size}",
-            shouldPlay = shouldPlay,
-            isMuted = isMuted,
-            isSelected = isSelected,
-            isDetailsExpanded = isDetailsExpanded,
-            controlsEnabled = controlsEnabled,
-            interactive = !isImmersive,
-            alphaProvider = { currentChromeAlpha() },
-            onTogglePlay = {
-                if (activePhoto.id == currentPhoto.id && (activeVideoPath != null || isLoading)) {
-                    togglePlay = !togglePlay
-                }
-            },
-            onToggleMute = onToggleMute,
-            onToggleSelection = { onToggleSelection(activePhoto.id) },
-            onToggleDetails = { onSetDetailsExpanded(!isDetailsExpanded) },
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .onSizeChanged { topBarHeightPx = it.height }
-        )
+        Column(modifier = Modifier.align(Alignment.TopCenter)) {
+            PreviewTopBar(
+                photoName = activePhoto.name,
+                pageIndicator = "${pagerState.currentPage + 1} / ${photos.size}",
+                shouldPlay = shouldPlay,
+                isMuted = isMuted,
+                isSelected = isSelected,
+                isAllPhotosExpanded = isAllPhotosStripExpanded,
+                controlsEnabled = controlsEnabled,
+                interactive = !isImmersive,
+                alphaProvider = { currentChromeAlpha() },
+                onTogglePlay = {
+                    if (activePhoto.id == currentPhoto.id && (activeVideoPath != null || isLoading)) {
+                        togglePlay = !togglePlay
+                    }
+                },
+                onToggleMute = onToggleMute,
+                onToggleSelection = { onToggleSelection(activePhoto.id) },
+                onToggleAllPhotos = { isAllPhotosStripExpanded = !isAllPhotosStripExpanded },
+                modifier = Modifier.onSizeChanged { topBarHeightPx = it.height }
+            )
+
+            AnimatedVisibility(
+                visible = isAllPhotosStripExpanded && controlsEnabled,
+                enter = expandVertically(
+                    expandFrom = Alignment.Top,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + fadeIn(tween(180)),
+                exit = shrinkVertically(
+                    shrinkTowards = Alignment.Top,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + fadeOut(tween(140))
+            ) {
+                AllPhotosStrip(
+                    photos = photos,
+                    activePhotoId = activePhoto.id,
+                    selectedIds = selectedIds,
+                    onSelectPhoto = { targetPhoto ->
+                        onPhotoChanged(targetPhoto)
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -1317,20 +1360,20 @@ private fun PreviewTopBar(
     shouldPlay: Boolean,
     isMuted: Boolean,
     isSelected: Boolean,
-    isDetailsExpanded: Boolean = false,
+    isAllPhotosExpanded: Boolean = false,
     controlsEnabled: Boolean,
     interactive: Boolean,
     alphaProvider: () -> Float,
     onTogglePlay: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleSelection: () -> Unit,
-    onToggleDetails: () -> Unit = {},
+    onToggleAllPhotos: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val arrowRotation by animateFloatAsState(
-        targetValue = if (isDetailsExpanded) 180f else 0f,
+        targetValue = if (isAllPhotosExpanded) 180f else 0f,
         animationSpec = tween(durationMillis = 200),
-        label = "DetailsChevronRotation"
+        label = "AllPhotosChevronRotation"
     )
     Row(
         modifier = modifier
@@ -1352,7 +1395,7 @@ private fun PreviewTopBar(
                         enabled = controlsEnabled && interactive,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = onToggleDetails
+                        onClick = onToggleAllPhotos
                     )
             ) {
                 Text(
@@ -1373,7 +1416,7 @@ private fun PreviewTopBar(
                     )
                     if (interactive) {
                         Icon(
-                            imageVector = Icons.Default.KeyboardArrowUp,
+                            imageVector = Icons.Default.KeyboardArrowDown,
                             contentDescription = null,
                             tint = Color.White.copy(alpha = 0.72f),
                             modifier = Modifier
@@ -1458,6 +1501,125 @@ private fun PreviewTopBar(
                             state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
                             onClick = null
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AllPhotosStrip(
+    photos: List<MotionPhoto>,
+    activePhotoId: Long,
+    selectedIds: Set<Long>,
+    onSelectPhoto: (MotionPhoto) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val listState = rememberLazyListState()
+    val itemWidthPx = with(density) { 48.dp.roundToPx() }
+
+    LaunchedEffect(activePhotoId, photos) {
+        val targetIndex = photos.indexOfFirst { it.id == activePhotoId }
+        if (targetIndex < 0) return@LaunchedEffect
+
+        withFrameNanos { }
+        val layoutInfo = listState.layoutInfo
+        val viewportWidth = layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset
+        val centerOffset = if (viewportWidth > 0) {
+            -((viewportWidth - itemWidthPx) / 2).coerceAtLeast(0)
+        } else {
+            0
+        }
+        listState.animateScrollToItem(index = targetIndex, scrollOffset = centerOffset)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .padding(vertical = 8.dp)
+    ) {
+        LazyRow(
+            state = listState,
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp)
+        ) {
+            items(photos, key = { it.id }) { photo ->
+                val isActive = photo.id == activePhotoId
+                val isPhotoSelected = photo.id in selectedIds
+                val shape = ContinuousRoundedRectangle(8.dp)
+                val borderAlpha by animateFloatAsState(
+                    targetValue = if (isActive) 1f else 0f,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "AllPhotosStripBorderAlpha"
+                )
+                val itemScale by animateFloatAsState(
+                    targetValue = if (isActive) 1f else 0.93f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    label = "AllPhotosStripScale"
+                )
+                val itemAlpha by animateFloatAsState(
+                    targetValue = if (isActive) 1f else 0.78f,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "AllPhotosStripAlpha"
+                )
+                val imageRequest = remember(photo.uri, photo.id) {
+                    ImageRequest.Builder(context)
+                        .data(photo.uri)
+                        .memoryCacheKey("photo_cache_${photo.id}")
+                        .placeholderMemoryCacheKey("photo_cache_${photo.id}")
+                        .crossfade(false)
+                        .build()
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .graphicsLayer {
+                            scaleX = itemScale
+                            scaleY = itemScale
+                            alpha = itemAlpha
+                        }
+                        .clip(shape)
+                        .then(
+                            if (borderAlpha > 0.01f) {
+                                Modifier.border(2.dp, Color.White.copy(alpha = borderAlpha), shape)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable { onSelectPhoto(photo) }
+                ) {
+                    AsyncImage(
+                        model = imageRequest,
+                        contentDescription = photo.name,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                    if (isPhotoSelected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(3.dp)
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(10.dp)
+                            )
+                        }
                     }
                 }
             }
