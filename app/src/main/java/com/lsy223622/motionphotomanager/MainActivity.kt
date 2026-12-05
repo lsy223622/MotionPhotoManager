@@ -53,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -167,10 +168,13 @@ class MainActivity : ComponentActivity() {
                 var openOverride by remember { mutableStateOf<FlightLiveState?>(null) }
                 var isPreviewImmersive by remember { mutableStateOf(false) }
                 var isPreviewMuted by remember { mutableStateOf(true) }
+                var isPreviewDetailsExpanded by remember { mutableStateOf(false) }
+                var previewDetailsClearancePx by remember { mutableIntStateOf(0) }
 
                 LaunchedEffect(uiState.previewPhoto == null) {
                     if (uiState.previewPhoto == null) {
                         isPreviewImmersive = false
+                        isPreviewDetailsExpanded = false
                     }
                 }
 
@@ -284,11 +288,14 @@ class MainActivity : ComponentActivity() {
                             initialStartScrimAlpha = openOverride?.currentScrimAlpha ?: 0f,
                             isImmersive = isPreviewImmersive,
                             isMuted = isPreviewMuted,
+                            isDetailsExpanded = isPreviewDetailsExpanded,
+                            detailsBottomClearancePx = previewDetailsClearancePx,
                             onUpdatePreviewWindow = { current, neighbors ->
                                 viewModel.updatePreviewWindow(current, neighbors)
                             },
                             onStartClosing = { flight ->
                                 isPreviewImmersive = false
+                                isPreviewDetailsExpanded = false
                                 closingFlight = flight
                                 openOverride = null
                                 viewModel.closePreview()
@@ -296,7 +303,13 @@ class MainActivity : ComponentActivity() {
                             onToggleSelection = { viewModel.toggleSelection(it) },
                             onPhotoChanged = { viewModel.openPreview(it) },
                             onToggleImmersive = { isPreviewImmersive = !isPreviewImmersive },
-                            onToggleMute = { isPreviewMuted = !isPreviewMuted }
+                            onToggleMute = { isPreviewMuted = !isPreviewMuted },
+                            onSetDetailsExpanded = { expanded ->
+                                isPreviewDetailsExpanded = expanded
+                                if (expanded) {
+                                    isPreviewImmersive = false
+                                }
+                            }
                         )
                     }
 
@@ -307,6 +320,9 @@ class MainActivity : ComponentActivity() {
                         onSetConfirming = { viewModel.setConfirming(it) },
                         onPreviewPhoto = { openPhotoPreview(it) },
                         isImmersiveInPreview = isPreviewImmersive,
+                        isDetailsExpandedInPreview = isPreviewDetailsExpanded,
+                        onDismissDetails = { isPreviewDetailsExpanded = false },
+                        onExpandedDetailsHeightChanged = { previewDetailsClearancePx = it },
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }

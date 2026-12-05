@@ -45,4 +45,15 @@
     <string name="photo_file_mb">照片：%.1f MB</string>
     <string name="video_file_mb">视频：%.1f MB</string>
     <string name="date_group_title_format">yyyy年M月d日 EEEE</string>
+
+    <!-- Photo Details -->
+    <string name="detail_total_size">总大小</string>
+    <string name="detail_still_photo">静态照片</string>
+    <string name="detail_motion_video">实况视频</string>
+    <string name="detail_file_name">文件名</string>
+    <string name="detail_date_taken">拍摄时间</string>
+    <string name="detail_resolution">分辨率</string>
+    <string name="detail_storage_path">存储路径</string>
+    <string name="detail_unknown">未知</string>
+    <string name="detail_date_format">yyyy年M月d日 HH:mm:ss</string>
 </resources>

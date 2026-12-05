@@ -22,6 +22,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,8 +43,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
@@ -80,6 +86,10 @@ import com.lsy223622.motionphotomanager.R
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.ui.UiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
 
 private enum class ConsoleMode {
     Idle,
@@ -112,17 +122,28 @@ fun BottomFloatingConsole(
     onSetConfirming: (Boolean) -> Unit,
     onPreviewPhoto: (MotionPhoto) -> Unit,
     isImmersiveInPreview: Boolean = false,
+    isDetailsExpandedInPreview: Boolean = false,
+    onDismissDetails: () -> Unit = {},
+    onExpandedDetailsHeightChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isSelecting = uiState.selectedIds.isNotEmpty() && !uiState.isProcessing
     val showExpandedConsole = isSelecting || uiState.isProcessing
     val previewPhotoId = uiState.previewPhoto?.id
     val isInPreview = previewPhotoId != null
-    val isHiddenInPreview = isInPreview && (!showExpandedConsole || isImmersiveInPreview)
-    val isFilmstripMode = isInPreview && showExpandedConsole
+    val isDetailsOpen = isInPreview && isDetailsExpandedInPreview
+    val isHiddenInPreview = isInPreview && ((!showExpandedConsole && !isDetailsOpen) || isImmersiveInPreview)
+    val isFilmstripMode = isInPreview && (showExpandedConsole || isDetailsOpen)
     val density = LocalDensity.current
     val thumbItemWidthPx = with(density) { 44.dp.roundToPx() }
     val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+    val detailsContentHeight = 264.dp
+    val targetExpandedDetailsHeightPx = with(density) {
+        ((if (showExpandedConsole) 68.dp else 0.dp) + detailsContentHeight + navBarBottom).roundToPx()
+    }
+    LaunchedEffect(targetExpandedDetailsHeightPx) {
+        onExpandedDetailsHeightChanged(targetExpandedDetailsHeightPx)
+    }
     val morphSpringDp = spring<Dp>(
         dampingRatio = Spring.DampingRatioNoBouncy,
         stiffness = Spring.StiffnessMediumLow
@@ -156,10 +177,19 @@ fun BottomFloatingConsole(
         animationSpec = morphSpringDp,
         label = "ConsoleOuterBottomPadding"
     )
-    val consoleCornerRadius by animateDpAsState(
+    val consoleTopCornerRadius by animateDpAsState(
+        targetValue = when {
+            isDetailsOpen -> 20.dp
+            isFilmstripMode -> 0.dp
+            else -> 40.dp
+        },
+        animationSpec = morphSpringDp,
+        label = "ConsoleTopCornerRadius"
+    )
+    val consoleBottomCornerRadius by animateDpAsState(
         targetValue = if (isFilmstripMode) 0.dp else 40.dp,
         animationSpec = morphSpringDp,
-        label = "ConsoleCornerRadius"
+        label = "ConsoleBottomCornerRadius"
     )
     val consoleElevation by animateDpAsState(
         targetValue = if (isFilmstripMode) 0.dp else 8.dp,
@@ -167,12 +197,18 @@ fun BottomFloatingConsole(
         label = "ConsoleElevation"
     )
     val consoleSurfaceColor by animateColorAsState(
-        targetValue = if (isFilmstripMode) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant,
+        targetValue = when {
+            isDetailsOpen -> Color(0xFF161618)
+            isFilmstripMode -> Color.Transparent
+            else -> MaterialTheme.colorScheme.surfaceVariant
+        },
         animationSpec = tween(durationMillis = 220),
         label = "ConsoleSurfaceColor"
     )
     val consoleHeight by animateDpAsState(
         targetValue = when {
+            isDetailsOpen && showExpandedConsole -> 68.dp + detailsContentHeight + navBarBottom
+            isDetailsOpen -> detailsContentHeight + navBarBottom
             isFilmstripMode -> 68.dp + navBarBottom
             consoleMode == ConsoleMode.Idle -> collapsedConsoleHeight
             else -> 140.dp
@@ -211,9 +247,18 @@ fun BottomFloatingConsole(
         label = "SummaryLine2Color"
     )
     val overflowEdgeColor by animateColorAsState(
-        targetValue = if (isFilmstripMode) Color.Black else MaterialTheme.colorScheme.surfaceVariant,
+        targetValue = when {
+            isDetailsOpen -> Color(0xFF161618)
+            isFilmstripMode -> Color.Black
+            else -> MaterialTheme.colorScheme.surfaceVariant
+        },
         animationSpec = tween(durationMillis = 200),
         label = "OverflowEdgeColor"
+    )
+    val selectedBadgeProgress by animateFloatAsState(
+        targetValue = if (isInPreview && showExpandedConsole) 1f else 0f,
+        animationSpec = morphSpringFloat,
+        label = "SelectedBadgeProgress"
     )
     val filmstripHorizontalPadding by animateDpAsState(
         targetValue = if (isFilmstripMode) 16.dp else 24.dp,
@@ -407,8 +452,38 @@ fun BottomFloatingConsole(
             .graphicsLayer {
                 translationY = consoleTranslationY.toPx()
                 alpha = consoleAlpha
-            },
-        shape = ContinuousRoundedRectangle(consoleCornerRadius),
+            }
+            .then(
+                if (isDetailsOpen) {
+                    Modifier.pointerInput(isDetailsOpen) {
+                        var dragDy = 0f
+                        val dismissPx = 40.dp.toPx()
+                        detectVerticalDragGestures(
+                            onDragStart = { dragDy = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                dragDy += dragAmount
+                            },
+                            onDragEnd = {
+                                if (dragDy > dismissPx) {
+                                    onDismissDetails()
+                                }
+                            }
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            ),
+        shape = if (isDetailsOpen) {
+            RoundedCornerShape(
+                topStart = consoleTopCornerRadius,
+                topEnd = consoleTopCornerRadius,
+                bottomEnd = consoleBottomCornerRadius,
+                bottomStart = consoleBottomCornerRadius
+            )
+        } else {
+            ContinuousRoundedRectangle(consoleBottomCornerRadius)
+        },
         color = consoleSurfaceColor,
         tonalElevation = consoleElevation,
         shadowElevation = consoleElevation
@@ -498,9 +573,33 @@ fun BottomFloatingConsole(
                             }
                         }.map { it.measure(looseConstraints) }
 
+                        val badgePlaceables = subcompose("selectedBadge") {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = summaryLine1Color,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "${uiState.selectedIds.size}",
+                                    color = summaryLine2Color,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }.map { it.measure(looseConstraints) }
+
+                        val badgeProgress = selectedBadgeProgress.coerceIn(0f, 1f)
+                        val badgeWidth = badgePlaceables.maxOfOrNull { it.width } ?: 0
+                        val badgeGapPx = 10.dp.roundToPx()
+                        val occupiedBadgeWidth = ((badgeWidth + badgeGapPx) * badgeProgress).roundToInt()
+
                         val summaryWidth = summaryPlaceables.maxOfOrNull { it.width } ?: 0
                         val summaryHeight = summaryPlaceables.maxOfOrNull { it.height } ?: 0
-                        val listMaxWidth = (constraints.maxWidth - summaryWidth - spacingPx).coerceAtLeast(0)
+                        val listMaxWidth = (constraints.maxWidth - summaryWidth - spacingPx - occupiedBadgeWidth).coerceAtLeast(0)
 
                         val listPlaceables = subcompose("thumbnails") {
                             Box(modifier = Modifier.fillMaxWidth().height(50.dp)) {
@@ -651,7 +750,22 @@ fun BottomFloatingConsole(
                         val thumbnailHeightPx = 44.dp.roundToPx()
                         val listTop = (layoutHeight - listHeight) / 2
                         layout(constraints.maxWidth, layoutHeight) {
-                            listPlaceables.forEach { it.placeRelative(0, (layoutHeight - it.height) / 2) }
+                            badgePlaceables.forEach {
+                                if (badgeProgress > 0.01f) {
+                                    it.placeRelativeWithLayer(
+                                        x = 0,
+                                        y = listTop + (thumbnailHeightPx - it.height) / 2
+                                    ) {
+                                        alpha = badgeProgress
+                                        translationY = (1f - badgeProgress) * 44.dp.toPx()
+                                        scaleX = 1f + (1f - badgeProgress) * 0.2f
+                                        scaleY = 1f + (1f - badgeProgress) * 0.2f
+                                    }
+                                }
+                            }
+                            listPlaceables.forEach {
+                                it.placeRelative(occupiedBadgeWidth, (layoutHeight - it.height) / 2)
+                            }
                             summaryPlaceables.forEach {
                                 it.placeRelative(
                                     x = constraints.maxWidth - it.width,
@@ -660,6 +774,25 @@ fun BottomFloatingConsole(
                             }
                         }
                     }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = isDetailsOpen,
+                enter = fadeIn(animationSpec = tween(durationMillis = 200)),
+                exit = fadeOut(animationSpec = tween(durationMillis = 140)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (showExpandedConsole) 68.dp else 0.dp)
+            ) {
+                uiState.previewPhoto?.let { photo ->
+                    PhotoDetailsContent(
+                        photo = photo,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = navBarBottom + 12.dp)
+                    )
                 }
             }
 
@@ -838,4 +971,161 @@ private fun calculatePhotoBytes(photo: MotionPhoto): Long {
 
 private fun calculateVideoBytes(photo: MotionPhoto): Long {
     return photo.videoOffset.coerceAtLeast(0L)
+}
+
+@Composable
+private fun PhotoDetailsContent(
+    photo: MotionPhoto,
+    modifier: Modifier = Modifier
+) {
+    val dateFormatPattern = stringResource(R.string.detail_date_format)
+    val unknownText = stringResource(R.string.detail_unknown)
+    val formattedDate = remember(photo.id, photo.dateTaken, photo.dateModified, dateFormatPattern) {
+        val timestamp = when {
+            photo.dateTaken > 0L -> photo.dateTaken
+            photo.dateModified > 0L -> photo.dateModified * 1000L
+            else -> 0L
+        }
+        if (timestamp > 0L) {
+            SimpleDateFormat(dateFormatPattern, Locale.getDefault()).format(Date(timestamp))
+        } else {
+            unknownText
+        }
+    }
+    val resolutionText = remember(photo.width, photo.height, unknownText) {
+        if (photo.width > 0 && photo.height > 0) {
+            "${photo.width} × ${photo.height}"
+        } else {
+            unknownText
+        }
+    }
+    val locationText = remember(photo.relativePath, unknownText) {
+        photo.relativePath.trimEnd('/').ifEmpty { unknownText }
+    }
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .padding(top = 6.dp)
+                .width(32.dp)
+                .height(4.dp)
+                .clip(ContinuousRoundedRectangle(2.dp))
+                .background(Color.White.copy(alpha = 0.22f))
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(ContinuousRoundedRectangle(14.dp))
+                .background(Color.White.copy(alpha = 0.07f))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            DetailSizeStatItem(
+                label = stringResource(R.string.detail_total_size),
+                value = formatDetailBytes(photo.size),
+                modifier = Modifier.weight(1f)
+            )
+            DetailSizeStatItem(
+                label = stringResource(R.string.detail_still_photo),
+                value = formatDetailBytes(calculatePhotoBytes(photo)),
+                modifier = Modifier.weight(1f)
+            )
+            DetailSizeStatItem(
+                label = stringResource(R.string.detail_motion_video),
+                value = formatDetailBytes(calculateVideoBytes(photo)),
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DetailMetadataRow(
+                label = stringResource(R.string.detail_file_name),
+                value = photo.name,
+                maxLines = 2
+            )
+            DetailMetadataRow(
+                label = stringResource(R.string.detail_date_taken),
+                value = formattedDate
+            )
+            DetailMetadataRow(
+                label = stringResource(R.string.detail_resolution),
+                value = resolutionText
+            )
+            DetailMetadataRow(
+                label = stringResource(R.string.detail_storage_path),
+                value = locationText
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailSizeStatItem(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.62f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun DetailMetadataRow(
+    label: String,
+    value: String,
+    maxLines: Int = 1
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.White.copy(alpha = 0.58f),
+            modifier = Modifier.padding(end = 12.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+            color = Color.White.copy(alpha = 0.92f),
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+    }
+}
+
+private fun formatDetailBytes(bytes: Long): String {
+    val safeBytes = bytes.coerceAtLeast(0L)
+    return if (safeBytes >= 1024L * 1024L) {
+        String.format(Locale.getDefault(), "%.2f MB", safeBytes / BYTES_PER_MB)
+    } else {
+        String.format(Locale.getDefault(), "%.0f KB", safeBytes / 1024.0)
+    }
 }

@@ -45,4 +45,15 @@
 
     <!-- Date Format -->
     <string name="date_group_title_format">EEEE, MMMM d, yyyy</string>
+
+    <!-- Photo Details -->
+    <string name="detail_total_size">Total size</string>
+    <string name="detail_still_photo">Still photo</string>
+    <string name="detail_motion_video">Motion video</string>
+    <string name="detail_file_name">File name</string>
+    <string name="detail_date_taken">Date taken</string>
+    <string name="detail_resolution">Resolution</string>
+    <string name="detail_storage_path">Location</string>
+    <string name="detail_unknown">Unknown</string>
+    <string name="detail_date_format">MMM d, yyyy HH:mm:ss</string>
 </resources>

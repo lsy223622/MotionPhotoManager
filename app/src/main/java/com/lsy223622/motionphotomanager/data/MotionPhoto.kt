@@ -12,5 +12,6 @@ data class MotionPhoto(
     val videoOffset: Long = -1,
     val isSelected: Boolean = false,
     val width: Int = 0,
-    val height: Int = 0
+    val height: Int = 0,
+    val relativePath: String = ""
 )

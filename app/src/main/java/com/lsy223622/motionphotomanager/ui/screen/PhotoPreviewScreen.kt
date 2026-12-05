@@ -40,6 +40,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +53,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -111,6 +113,7 @@ private enum class PreviewDragMode {
     None,
     Horizontal,
     Dismiss,
+    Details,
     ZoomPan
 }
 
@@ -128,12 +131,15 @@ internal fun MotionPhotoPreviewScreen(
     initialStartScrimAlpha: Float = 0f,
     isImmersive: Boolean = false,
     isMuted: Boolean = true,
+    isDetailsExpanded: Boolean = false,
+    detailsBottomClearancePx: Int = 0,
     onUpdatePreviewWindow: (MotionPhoto, List<MotionPhoto>) -> Unit,
     onStartClosing: (ClosingPhotoFlight) -> Unit,
     onToggleSelection: (Long) -> Unit,
     onPhotoChanged: (MotionPhoto) -> Unit,
     onToggleImmersive: () -> Unit = {},
-    onToggleMute: () -> Unit = {}
+    onToggleMute: () -> Unit = {},
+    onSetDetailsExpanded: (Boolean) -> Unit = {}
 ) {
     val photo = currentPhoto ?: return
     if (photos.isEmpty()) return
@@ -228,6 +234,15 @@ internal fun MotionPhotoPreviewScreen(
     var activeZoomScale by remember(currentPhoto.id) { mutableFloatStateOf(1f) }
     var activeZoomOffsetX by remember(currentPhoto.id) { mutableFloatStateOf(0f) }
     var activeZoomOffsetY by remember(currentPhoto.id) { mutableFloatStateOf(0f) }
+    var topBarHeightPx by remember { mutableIntStateOf(0) }
+    val detailsProgress by animateFloatAsState(
+        targetValue = if (isDetailsExpanded) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "PreviewDetailsProgress"
+    )
 
     fun dismissProgress(): Float {
         return if (dragOffsetY > 0f) {
@@ -409,6 +424,10 @@ internal fun MotionPhotoPreviewScreen(
     val isSelected = selectedIds.contains(activePhoto.id)
 
     BackHandler {
+        if (isDetailsExpanded) {
+            onSetDetailsExpanded(false)
+            return@BackHandler
+        }
         val resolvedSize = if (viewportSize.width > 0 && viewportSize.height > 0) {
             viewportSize
         } else {
@@ -642,13 +661,39 @@ internal fun MotionPhotoPreviewScreen(
                     Modifier
                 }
 
+                val detailsTransformModifier = Modifier.graphicsLayer {
+                    if (detailsProgress > 0.001f && viewportSize.width > 0 && viewportSize.height > 0) {
+                        val baseRect = computePreviewTargetRect(
+                            viewportSize = viewportSize,
+                            photoAspectRatio = photoAspectRatio,
+                            verticalOffsetPx = 0f
+                        )
+                        val availableHeight = (viewportSize.height - topBarHeightPx - detailsBottomClearancePx)
+                            .toFloat()
+                            .coerceAtLeast(1f)
+                        val availableCenterY = topBarHeightPx + availableHeight / 2f
+                        val targetScale = if (baseRect.height > availableHeight) {
+                            (availableHeight / baseRect.height).coerceIn(0.35f, 1f)
+                        } else {
+                            1f
+                        }
+                        val targetTranslationY = availableCenterY - viewportSize.height / 2f
+                        val currentScale = lerpFloat(1f, targetScale, detailsProgress)
+                        scaleX = currentScale
+                        scaleY = currentScale
+                        translationY = lerpFloat(0f, targetTranslationY, detailsProgress)
+                    }
+                }
+
                 val gestureModifier = Modifier
-                    .pointerInput(pagePhoto.id, isActivePage) {
+                    .pointerInput(pagePhoto.id, isActivePage, isDetailsExpanded) {
                         val touchSlop = viewConfiguration.touchSlop
+                        val detailsSwipeThresholdPx = with(density) { 44.dp.toPx() }
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             var totalDx = 0f
                             var totalDy = 0f
+                            var detailsDragDy = 0f
                             var dragMode = PreviewDragMode.None
                             val velocityTracker = VelocityTracker()
 
@@ -706,13 +751,23 @@ internal fun MotionPhotoPreviewScreen(
                                     if (dragMode == PreviewDragMode.None) {
                                         totalDx += delta.x
                                         totalDy += delta.y
-                                        if (totalDy > touchSlop && abs(totalDy) > abs(totalDx) * 1.2f) {
-                                            dragMode = PreviewDragMode.Dismiss
-                                            isDraggingToDismiss = true
-                                            togglePlay = false
-                                            pressPlay = false
-                                            dragOffsetX = totalDx
-                                            dragOffsetY = totalDy.coerceAtLeast(0f)
+                                        if (totalDy < -touchSlop && abs(totalDy) > abs(totalDx) * 1.15f && !isDetailsExpanded) {
+                                            dragMode = PreviewDragMode.Details
+                                            detailsDragDy = totalDy
+                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                            change.consume()
+                                        } else if (totalDy > touchSlop && abs(totalDy) > abs(totalDx) * 1.2f) {
+                                            if (isDetailsExpanded) {
+                                                dragMode = PreviewDragMode.Details
+                                                detailsDragDy = totalDy
+                                            } else {
+                                                dragMode = PreviewDragMode.Dismiss
+                                                isDraggingToDismiss = true
+                                                togglePlay = false
+                                                pressPlay = false
+                                                dragOffsetX = totalDx
+                                                dragOffsetY = totalDy.coerceAtLeast(0f)
+                                            }
                                             velocityTracker.addPosition(change.uptimeMillis, change.position)
                                             change.consume()
                                         } else if (abs(totalDx) > touchSlop) {
@@ -723,11 +778,22 @@ internal fun MotionPhotoPreviewScreen(
                                         dragOffsetY = (dragOffsetY + delta.y).coerceAtLeast(0f)
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
                                         change.consume()
+                                    } else if (dragMode == PreviewDragMode.Details) {
+                                        detailsDragDy += delta.y
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        change.consume()
                                     }
                                 }
                             } while (event.changes.any { it.pressed })
 
-                            if (dragMode == PreviewDragMode.Dismiss) {
+                            if (dragMode == PreviewDragMode.Details) {
+                                val velocityY = velocityTracker.calculateVelocity().y
+                                if (!isDetailsExpanded && (detailsDragDy < -detailsSwipeThresholdPx || velocityY < -800f)) {
+                                    onSetDetailsExpanded(true)
+                                } else if (isDetailsExpanded && (detailsDragDy > detailsSwipeThresholdPx || velocityY > 800f)) {
+                                    onSetDetailsExpanded(false)
+                                }
+                            } else if (dragMode == PreviewDragMode.Dismiss) {
                                 val velocityY = velocityTracker.calculateVelocity().y
                                 val shouldDismiss = dragOffsetY > dismissThresholdPx ||
                                     (velocityY > 1100f && dragOffsetY > velocityDismissDragMinPx)
@@ -800,12 +866,16 @@ internal fun MotionPhotoPreviewScreen(
                             }
                         }
                     }
-                    .pointerInput(isActivePage, pageVideoPath) {
+                    .pointerInput(isActivePage, pageVideoPath, isDetailsExpanded) {
                         var suppressNextTap = false
                         detectTapGestures(
                             onTap = {
                                 if (!suppressNextTap && phase == PreviewPhase.Settled && !isDraggingToDismiss) {
-                                    onToggleImmersive()
+                                    if (isDetailsExpanded) {
+                                        onSetDetailsExpanded(false)
+                                    } else {
+                                        onToggleImmersive()
+                                    }
                                 }
                             },
                             onDoubleTap = { tapOffset ->
@@ -880,7 +950,7 @@ internal fun MotionPhotoPreviewScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
-                        modifier = dragTransformModifier,
+                        modifier = dragTransformModifier.then(detailsTransformModifier),
                         contentAlignment = Alignment.Center
                     ) {
                         PreviewStaticImage(
@@ -1070,6 +1140,7 @@ internal fun MotionPhotoPreviewScreen(
             shouldPlay = shouldPlay,
             isMuted = isMuted,
             isSelected = isSelected,
+            isDetailsExpanded = isDetailsExpanded,
             controlsEnabled = controlsEnabled,
             interactive = !isImmersive,
             alphaProvider = { currentChromeAlpha() },
@@ -1080,7 +1151,10 @@ internal fun MotionPhotoPreviewScreen(
             },
             onToggleMute = onToggleMute,
             onToggleSelection = { onToggleSelection(activePhoto.id) },
-            modifier = Modifier.align(Alignment.TopCenter)
+            onToggleDetails = { onSetDetailsExpanded(!isDetailsExpanded) },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .onSizeChanged { topBarHeightPx = it.height }
         )
     }
 }
@@ -1243,14 +1317,21 @@ private fun PreviewTopBar(
     shouldPlay: Boolean,
     isMuted: Boolean,
     isSelected: Boolean,
+    isDetailsExpanded: Boolean = false,
     controlsEnabled: Boolean,
     interactive: Boolean,
     alphaProvider: () -> Float,
     onTogglePlay: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleSelection: () -> Unit,
+    onToggleDetails: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (isDetailsExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 200),
+        label = "DetailsChevronRotation"
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -1264,7 +1345,16 @@ private fun PreviewTopBar(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(
+                        enabled = controlsEnabled && interactive,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onToggleDetails
+                    )
+            ) {
                 Text(
                     text = photoName,
                     style = MaterialTheme.typography.titleMedium,
@@ -1272,11 +1362,26 @@ private fun PreviewTopBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = pageIndicator,
-                    color = Color.White.copy(alpha = 0.75f),
-                    style = MaterialTheme.typography.labelSmall
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = pageIndicator,
+                        color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    if (interactive) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowUp,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .size(14.dp)
+                                .graphicsLayer { rotationZ = arrowRotation }
+                        )
+                    }
+                }
             }
 
             Row(

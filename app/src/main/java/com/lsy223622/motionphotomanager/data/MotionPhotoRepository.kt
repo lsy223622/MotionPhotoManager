@@ -54,15 +54,18 @@ class MotionPhotoRepository(private val context: Context) {
 
     suspend fun fetchMotionPhotos(): List<MotionPhoto> = withContext(Dispatchers.IO) {
         val motionPhotos = mutableListOf<MotionPhoto>()
-        val projection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.SIZE,
-            MediaStore.Images.Media.DATE_TAKEN,
-            MediaStore.Images.Media.DATE_MODIFIED,
-            MediaStore.Images.Media.WIDTH,
-            MediaStore.Images.Media.HEIGHT
-        )
+        val projection = buildList {
+            add(MediaStore.Images.Media._ID)
+            add(MediaStore.Images.Media.DISPLAY_NAME)
+            add(MediaStore.Images.Media.SIZE)
+            add(MediaStore.Images.Media.DATE_TAKEN)
+            add(MediaStore.Images.Media.DATE_MODIFIED)
+            add(MediaStore.Images.Media.WIDTH)
+            add(MediaStore.Images.Media.HEIGHT)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Images.Media.RELATIVE_PATH)
+            }
+        }.toTypedArray()
 
         val selection = buildString {
             append("${MediaStore.Images.Media.MIME_TYPE} = ?")
@@ -93,6 +96,11 @@ class MotionPhotoRepository(private val context: Context) {
             val dateModifiedColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_MODIFIED)
             val widthColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
             val heightColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
+            val relativePathColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+            } else {
+                -1
+            }
             val reusableBuffer = ByteArray(FAST_SCAN_CHUNK_BYTES)
 
             while (cursor.moveToNext()) {
@@ -103,6 +111,11 @@ class MotionPhotoRepository(private val context: Context) {
                 val dateModified = cursor.getLong(dateModifiedColumn)
                 val width = cursor.getInt(widthColumn)
                 val height = cursor.getInt(heightColumn)
+                val relativePath = if (relativePathColumn >= 0) {
+                    cursor.getString(relativePathColumn).orEmpty()
+                } else {
+                    ""
+                }
                 val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
 
                 val videoOffset = findVideoOffset(uri, reusableBuffer)
@@ -117,7 +130,8 @@ class MotionPhotoRepository(private val context: Context) {
                             dateModified = dateModified,
                             videoOffset = videoOffset,
                             width = width,
-                            height = height
+                            height = height,
+                            relativePath = relativePath
                         )
                     )
                 }
