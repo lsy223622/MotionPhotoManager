@@ -52,11 +52,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +69,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -101,7 +106,7 @@ fun BottomFloatingConsole(
     onStartProcessing: () -> Unit,
     onStopProcessing: () -> Unit,
     onSetConfirming: (Boolean) -> Unit,
-    onPreviewPhoto: (MotionPhoto) -> Unit,
+    onPreviewPhoto: (MotionPhoto, Rect?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isSelecting = uiState.selectedIds.isNotEmpty() && !uiState.isProcessing
@@ -408,11 +413,18 @@ fun BottomFloatingConsole(
                                                 .height(50.dp),
                                             contentAlignment = Alignment.TopCenter
                                         ) {
+                                            var itemCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                                             Box(
                                                 modifier = Modifier
                                                     .size(44.dp)
+                                                    .onGloballyPositioned { itemCoords = it }
                                                     .clip(shape)
-                                                    .clickable { onPreviewPhoto(photo) }
+                                                    .clickable {
+                                                        val rect = itemCoords
+                                                            ?.takeIf { it.isAttached }
+                                                            ?.let { Rect(it.positionInRoot(), it.size.toSize()) }
+                                                        onPreviewPhoto(photo, rect)
+                                                    }
                                             ) {
                                                 AsyncImage(
                                                     model = imageRequest,
