@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.toSize
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 
 internal val GridThumbnailCornerRadius = 10.dp
-internal val PreviewVerticalOffset = (-18).dp
+internal val PreviewVerticalOffset = 0.dp
 
 internal fun previewSpring() = spring<Float>(
     dampingRatio = Spring.DampingRatioNoBouncy,

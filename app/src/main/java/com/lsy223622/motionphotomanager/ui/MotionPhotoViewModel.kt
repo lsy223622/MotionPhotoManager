@@ -38,11 +38,14 @@ data class UiState(
     val totalToProcess: Int = 0,
     val isConfirming: Boolean = false,
     val previewPhoto: MotionPhoto? = null,
-    val previewVideoPath: String? = null,
+    val previewVideoPaths: Map<Long, String> = emptyMap(),
     val isPreviewLoading: Boolean = false,
     val processingMode: MotionPhotoProcessingMode = MotionPhotoProcessingMode.PHOTO_ONLY,
     val deleteOriginalAfterProcessing: Boolean = true
-)
+) {
+    val previewVideoPath: String?
+        get() = previewPhoto?.id?.let { previewVideoPaths[it] }
+}
 
 class MotionPhotoViewModel(application: Application) : AndroidViewModel(application) {
     private val tag = "MotionPhotoViewModel"
@@ -180,39 +183,69 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
     fun openPreview(photo: MotionPhoto) {
         previewVideoJob?.cancel()
         previewVideoJob = null
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            state.copy(
                 previewPhoto = photo,
-                previewVideoPath = null,
-                isPreviewLoading = false
+                isPreviewLoading = photo.id !in state.previewVideoPaths
             )
         }
     }
 
-    fun preparePreviewVideo(photo: MotionPhoto) {
+    fun updatePreviewWindow(currentPhoto: MotionPhoto, neighborPhotos: List<MotionPhoto>) {
         previewVideoJob?.cancel()
-        if (_uiState.value.previewPhoto?.id != photo.id) return
+        if (_uiState.value.previewPhoto?.id != currentPhoto.id) return
 
-        _uiState.update {
-            if (it.previewPhoto?.id == photo.id) {
-                it.copy(isPreviewLoading = true)
-            } else {
-                it
-            }
+        val keepIds = buildSet {
+            add(currentPhoto.id)
+            neighborPhotos.forEach { add(it.id) }
         }
-        previewVideoJob = viewModelScope.launch {
-            val previewPath = runCatching { repository.preparePreviewVideo(photo) }
-                .onFailure { throwable -> Log.e(tag, "Failed to prepare preview", throwable) }
-                .getOrNull()
+        _uiState.update { state ->
+            state.copy(
+                previewVideoPaths = state.previewVideoPaths.filterKeys { it in keepIds },
+                isPreviewLoading = currentPhoto.id !in state.previewVideoPaths
+            )
+        }
 
-            _uiState.update { state ->
-                if (state.previewPhoto?.id == photo.id) {
-                    state.copy(
-                        previewVideoPath = previewPath,
-                        isPreviewLoading = false
-                    )
-                } else {
-                    state
+        previewVideoJob = viewModelScope.launch {
+            if (currentPhoto.id !in _uiState.value.previewVideoPaths) {
+                val currentPath = runCatching { repository.preparePreviewVideo(currentPhoto) }
+                    .onFailure { throwable -> Log.e(tag, "Failed to prepare preview", throwable) }
+                    .getOrNull()
+
+                _uiState.update { state ->
+                    if (state.previewPhoto?.id == currentPhoto.id) {
+                        val updatedPaths = if (currentPath != null) {
+                            (state.previewVideoPaths + (currentPhoto.id to currentPath)).filterKeys { it in keepIds }
+                        } else {
+                            state.previewVideoPaths.filterKeys { it in keepIds }
+                        }
+                        state.copy(
+                            previewVideoPaths = updatedPaths,
+                            isPreviewLoading = false
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }
+
+            for (neighbor in neighborPhotos) {
+                if (_uiState.value.previewPhoto?.id != currentPhoto.id) break
+                if (neighbor.id in _uiState.value.previewVideoPaths) continue
+
+                val neighborPath = runCatching { repository.preparePreviewVideo(neighbor) }
+                    .onFailure { throwable -> Log.e(tag, "Failed to preload neighbor preview", throwable) }
+                    .getOrNull() ?: continue
+
+                _uiState.update { state ->
+                    if (state.previewPhoto?.id == currentPhoto.id) {
+                        state.copy(
+                            previewVideoPaths = (state.previewVideoPaths + (neighbor.id to neighborPath))
+                                .filterKeys { it in keepIds }
+                        )
+                    } else {
+                        state
+                    }
                 }
             }
         }
@@ -224,7 +257,7 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update {
             it.copy(
                 previewPhoto = null,
-                previewVideoPath = null,
+                previewVideoPaths = emptyMap(),
                 isPreviewLoading = false
             )
         }

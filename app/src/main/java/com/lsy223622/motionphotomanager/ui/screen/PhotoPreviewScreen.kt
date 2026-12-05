@@ -24,14 +24,17 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -83,6 +86,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.lsy223622.motionphotomanager.data.MotionPhoto
@@ -116,7 +120,7 @@ internal fun MotionPhotoPreviewScreen(
     photos: List<MotionPhoto>,
     currentPhoto: MotionPhoto?,
     selectedIds: Set<Long>,
-    previewVideoPath: String?,
+    previewVideoPaths: Map<Long, String>,
     isLoading: Boolean,
     boundsRegistry: PhotoBoundsRegistry,
     initialStartRect: Rect? = null,
@@ -124,7 +128,7 @@ internal fun MotionPhotoPreviewScreen(
     initialStartScrimAlpha: Float = 0f,
     isImmersive: Boolean = false,
     isMuted: Boolean = true,
-    onPrepareVideo: (MotionPhoto) -> Unit,
+    onUpdatePreviewWindow: (MotionPhoto, List<MotionPhoto>) -> Unit,
     onStartClosing: (ClosingPhotoFlight) -> Unit,
     onToggleSelection: (Long) -> Unit,
     onPhotoChanged: (MotionPhoto) -> Unit,
@@ -213,12 +217,7 @@ internal fun MotionPhotoPreviewScreen(
 
     var togglePlay by remember(currentPhoto.id) { mutableStateOf(false) }
     var pressPlay by remember(currentPhoto.id) { mutableStateOf(false) }
-    var isPlayerReady by remember(currentPhoto.id) { mutableStateOf(false) }
-    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
-    var activeSurface by remember(currentPhoto.id) { mutableStateOf<Surface?>(null) }
-    var hasRenderedVideoFrame by remember(currentPhoto.id, previewVideoPath, activeSurface) {
-        mutableStateOf(false)
-    }
+    var isActivePagePlayerReady by remember(currentPhoto.id) { mutableStateOf(false) }
     val shouldPlay = togglePlay || pressPlay
 
     var isDraggingToDismiss by remember(currentPhoto.id) { mutableStateOf(false) }
@@ -375,10 +374,26 @@ internal fun MotionPhotoPreviewScreen(
         )
     }
 
-    LaunchedEffect(phase, pagerState.settledPage, photos) {
-        if (phase != PreviewPhase.Settled) return@LaunchedEffect
-        val settledPhoto = photos.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
-        onPrepareVideo(settledPhoto)
+    val appContext = LocalContext.current
+    LaunchedEffect(pagerState.currentPage, photos) {
+        val current = photos.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
+        if (current.id != currentPhoto.id) {
+            onPhotoChanged(current)
+        }
+        val neighbors = listOfNotNull(
+            photos.getOrNull(pagerState.currentPage - 1),
+            photos.getOrNull(pagerState.currentPage + 1)
+        )
+        onUpdatePreviewWindow(current, neighbors)
+        neighbors.forEach { neighbor ->
+            appContext.imageLoader.enqueue(
+                ImageRequest.Builder(appContext)
+                    .data(neighbor.uri)
+                    .memoryCacheKey("photo_cache_${neighbor.id}")
+                    .placeholderMemoryCacheKey("photo_cache_${neighbor.id}")
+                    .build()
+            )
+        }
     }
 
     LaunchedEffect(currentPhoto.id, photos) {
@@ -389,107 +404,9 @@ internal fun MotionPhotoPreviewScreen(
         }
     }
 
-    LaunchedEffect(pagerState.currentPage, photos) {
-        val current = photos.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
-        if (current.id != currentPhoto.id) {
-            onPhotoChanged(current)
-        }
-    }
-
-    LaunchedEffect(isMuted, isPlayerReady) {
-        if (isPlayerReady) {
-            val volume = if (isMuted) 0f else 1f
-            runCatching { mediaPlayerRef?.setVolume(volume, volume) }
-        }
-    }
-
     val activePhoto = photos.getOrNull(pagerState.currentPage) ?: currentPhoto
+    val activeVideoPath = previewVideoPaths[activePhoto.id]
     val isSelected = selectedIds.contains(activePhoto.id)
-    val shouldRunPlayer = phase == PreviewPhase.Settled &&
-        shouldPlay &&
-        isPlayerReady &&
-        !isDraggingToDismiss
-    val canRevealVideo = shouldRunPlayer && hasRenderedVideoFrame
-
-    DisposableEffect(photo.id, previewVideoPath, activeSurface) {
-        val surface = activeSurface
-        val videoPath = previewVideoPath
-        if (surface == null || videoPath == null) {
-            isPlayerReady = false
-            hasRenderedVideoFrame = false
-            mediaPlayerRef = null
-            return@DisposableEffect onDispose {}
-        }
-
-        val player = MediaPlayer()
-        mediaPlayerRef = player
-        isPlayerReady = false
-        hasRenderedVideoFrame = false
-
-        runCatching {
-            player.setDataSource(videoPath)
-            player.setSurface(surface)
-            player.isLooping = true
-            player.setOnInfoListener { _, what, _ ->
-                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                    hasRenderedVideoFrame = true
-                }
-                false
-            }
-            player.setOnPreparedListener { preparedPlayer ->
-                isPlayerReady = true
-                val volume = if (isMuted) 0f else 1f
-                runCatching { preparedPlayer.setVolume(volume, volume) }
-                if (shouldRunPlayer) {
-                    runCatching { preparedPlayer.start() }
-                }
-            }
-            player.prepareAsync()
-        }.onFailure {
-            isPlayerReady = false
-            hasRenderedVideoFrame = false
-            runCatching { player.release() }
-            if (mediaPlayerRef === player) {
-                mediaPlayerRef = null
-            }
-        }
-
-        onDispose {
-            isPlayerReady = false
-            hasRenderedVideoFrame = false
-            if (mediaPlayerRef === player) {
-                mediaPlayerRef = null
-            }
-            runCatching {
-                if (player.isPlaying) player.stop()
-            }
-            runCatching { player.reset() }
-            runCatching { player.release() }
-        }
-    }
-
-    LaunchedEffect(shouldRunPlayer) {
-        val player = mediaPlayerRef ?: return@LaunchedEffect
-        if (shouldRunPlayer) {
-            if (!player.isPlaying) {
-                runCatching { player.start() }
-            }
-        } else {
-            if (player.isPlaying) {
-                runCatching {
-                    player.pause()
-                    player.seekTo(0)
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(shouldRunPlayer, hasRenderedVideoFrame) {
-        if (shouldRunPlayer && !hasRenderedVideoFrame) {
-            delay(250L)
-            hasRenderedVideoFrame = true
-        }
-    }
 
     BackHandler {
         val resolvedSize = if (viewportSize.width > 0 && viewportSize.height > 0) {
@@ -576,10 +493,120 @@ internal fun MotionPhotoPreviewScreen(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
+                beyondViewportPageCount = 1,
                 userScrollEnabled = !isDraggingToDismiss && !isActivePageZoomed
             ) { page ->
                 val pagePhoto = photos[page]
                 val isActivePage = pagePhoto.id == currentPhoto.id
+                val pageVideoPath = previewVideoPaths[pagePhoto.id]
+                var pageSurface by remember(pagePhoto.id) { mutableStateOf<Surface?>(null) }
+                var pageMediaPlayer by remember(pagePhoto.id) { mutableStateOf<MediaPlayer?>(null) }
+                var isPagePlayerReady by remember(pagePhoto.id, pageVideoPath, pageSurface) {
+                    mutableStateOf(false)
+                }
+                var hasRenderedVideoFrame by remember(pagePhoto.id, pageVideoPath, pageSurface) {
+                    mutableStateOf(false)
+                }
+                val shouldRunPagePlayer = isActivePage &&
+                    phase == PreviewPhase.Settled &&
+                    shouldPlay &&
+                    isPagePlayerReady &&
+                    !isDraggingToDismiss
+                val canRevealPageVideo = shouldRunPagePlayer && hasRenderedVideoFrame
+
+                LaunchedEffect(isActivePage, isPagePlayerReady) {
+                    if (isActivePage) {
+                        isActivePagePlayerReady = isPagePlayerReady
+                    }
+                }
+
+                LaunchedEffect(isMuted, isPagePlayerReady, pageMediaPlayer) {
+                    if (isPagePlayerReady) {
+                        val volume = if (isMuted) 0f else 1f
+                        runCatching { pageMediaPlayer?.setVolume(volume, volume) }
+                    }
+                }
+
+                DisposableEffect(pagePhoto.id, pageVideoPath, pageSurface) {
+                    val surface = pageSurface
+                    val videoPath = pageVideoPath
+                    if (surface == null || videoPath == null) {
+                        isPagePlayerReady = false
+                        hasRenderedVideoFrame = false
+                        pageMediaPlayer = null
+                        return@DisposableEffect onDispose {}
+                    }
+
+                    val player = MediaPlayer()
+                    pageMediaPlayer = player
+                    isPagePlayerReady = false
+                    hasRenderedVideoFrame = false
+
+                    runCatching {
+                        player.setDataSource(videoPath)
+                        player.setSurface(surface)
+                        player.isLooping = true
+                        player.setOnInfoListener { _, what, _ ->
+                            if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                                hasRenderedVideoFrame = true
+                            }
+                            false
+                        }
+                        player.setOnPreparedListener { preparedPlayer ->
+                            isPagePlayerReady = true
+                            val volume = if (isMuted) 0f else 1f
+                            runCatching { preparedPlayer.setVolume(volume, volume) }
+                            if (shouldRunPagePlayer) {
+                                runCatching { preparedPlayer.start() }
+                            }
+                        }
+                        player.prepareAsync()
+                    }.onFailure {
+                        isPagePlayerReady = false
+                        hasRenderedVideoFrame = false
+                        runCatching { player.release() }
+                        if (pageMediaPlayer === player) {
+                            pageMediaPlayer = null
+                        }
+                    }
+
+                    onDispose {
+                        isPagePlayerReady = false
+                        hasRenderedVideoFrame = false
+                        if (pageMediaPlayer === player) {
+                            pageMediaPlayer = null
+                        }
+                        runCatching {
+                            if (player.isPlaying) player.stop()
+                        }
+                        runCatching { player.reset() }
+                        runCatching { player.release() }
+                    }
+                }
+
+                LaunchedEffect(shouldRunPagePlayer) {
+                    val player = pageMediaPlayer ?: return@LaunchedEffect
+                    if (shouldRunPagePlayer) {
+                        if (!player.isPlaying) {
+                            runCatching { player.start() }
+                        }
+                    } else {
+                        if (player.isPlaying) {
+                            runCatching {
+                                player.pause()
+                                player.seekTo(0)
+                            }
+                        }
+                    }
+                }
+
+                LaunchedEffect(shouldRunPagePlayer, hasRenderedVideoFrame) {
+                    if (shouldRunPagePlayer && !hasRenderedVideoFrame) {
+                        delay(250L)
+                        hasRenderedVideoFrame = true
+                    }
+                }
+
                 val photoAspectRatio = remember(pagePhoto.width, pagePhoto.height) {
                     resolvePhotoAspectRatio(pagePhoto)
                 }
@@ -773,7 +800,7 @@ internal fun MotionPhotoPreviewScreen(
                             }
                         }
                     }
-                    .pointerInput(isActivePage, previewVideoPath) {
+                    .pointerInput(isActivePage, pageVideoPath) {
                         var suppressNextTap = false
                         detectTapGestures(
                             onTap = {
@@ -826,7 +853,7 @@ internal fun MotionPhotoPreviewScreen(
                             },
                             onPress = {
                                 suppressNextTap = false
-                                if (isActivePage && (previewVideoPath != null || isLoading)) {
+                                if (isActivePage && (pageVideoPath != null || isLoading)) {
                                     val releasedBeforeThreshold = withTimeoutOrNull(180L) {
                                         tryAwaitRelease()
                                     } != null
@@ -861,22 +888,22 @@ internal fun MotionPhotoPreviewScreen(
                             photoAspectRatio = photoAspectRatio,
                             modifier = Modifier
                                 .then(visualModifier)
-                                .alpha(if (isActivePage && canRevealVideo) 0f else 1f)
+                                .alpha(if (canRevealPageVideo) 0f else 1f)
                         )
 
-                        if (isActivePage && previewVideoPath != null) {
+                        if (pageVideoPath != null) {
                             AndroidEmbeddedExternalSurface(
                                 modifier = Modifier
                                     .then(visualModifier)
                                     .aspectRatio(photoAspectRatio)
-                                    .alpha(if (canRevealVideo) 1f else 0f),
+                                    .alpha(if (canRevealPageVideo) 1f else 0f),
                                 isOpaque = false
                             ) {
                                 onSurface { surface, _, _ ->
-                                    activeSurface = surface
+                                    pageSurface = surface
                                     surface.onDestroyed {
-                                        if (activeSurface === surface) {
-                                            activeSurface = null
+                                        if (pageSurface === surface) {
+                                            pageSurface = null
                                         }
                                     }
                                 }
@@ -1030,7 +1057,7 @@ internal fun MotionPhotoPreviewScreen(
             )
         }
 
-        if (shouldPlay && (isLoading || (previewVideoPath != null && !isPlayerReady)) && phase == PreviewPhase.Settled && !isDraggingToDismiss) {
+        if (shouldPlay && (isLoading || (activeVideoPath != null && !isActivePagePlayerReady)) && phase == PreviewPhase.Settled && !isDraggingToDismiss) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
@@ -1047,7 +1074,7 @@ internal fun MotionPhotoPreviewScreen(
             interactive = !isImmersive,
             alphaProvider = { currentChromeAlpha() },
             onTogglePlay = {
-                if (activePhoto.id == currentPhoto.id && (previewVideoPath != null || isLoading)) {
+                if (activePhoto.id == currentPhoto.id && (activeVideoPath != null || isLoading)) {
                     togglePlay = !togglePlay
                 }
             },
@@ -1208,6 +1235,7 @@ internal fun ClosingPhotoOverlay(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PreviewTopBar(
     photoName: String,
@@ -1227,7 +1255,7 @@ private fun PreviewTopBar(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { alpha = alphaProvider() }
-            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically

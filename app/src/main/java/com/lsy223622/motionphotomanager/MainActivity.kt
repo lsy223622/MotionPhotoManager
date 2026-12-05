@@ -274,7 +274,7 @@ class MainActivity : ComponentActivity() {
                             photos = orderedPhotos,
                             currentPhoto = photo,
                             selectedIds = uiState.selectedIds,
-                            previewVideoPath = uiState.previewVideoPath,
+                            previewVideoPaths = uiState.previewVideoPaths,
                             isLoading = uiState.isPreviewLoading,
                             boundsRegistry = boundsRegistry,
                             initialStartRect = openOverride?.currentRect,
@@ -282,7 +282,9 @@ class MainActivity : ComponentActivity() {
                             initialStartScrimAlpha = openOverride?.currentScrimAlpha ?: 0f,
                             isImmersive = isPreviewImmersive,
                             isMuted = isPreviewMuted,
-                            onPrepareVideo = { viewModel.preparePreviewVideo(it) },
+                            onUpdatePreviewWindow = { current, neighbors ->
+                                viewModel.updatePreviewWindow(current, neighbors)
+                            },
                             onStartClosing = { flight ->
                                 isPreviewImmersive = false
                                 closingFlight = flight
