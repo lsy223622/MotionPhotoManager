@@ -1,61 +1,120 @@
+<div align="center">
+
 # Motion Photo Manager
 
-一款在 Android 设备上批量管理动态照片（Motion Photo）的本地工具。它可以从动态照片中提取静态图片或内嵌视频，也可以将二者分别导出，整个处理过程在本地进行。
+**A crafted local Android utility for managing Motion Photos — built with a deep focus on fluid physics, interruptible gestures, and gallery-grade UI craftsmanship.**
 
-## 功能
+**English** | [简体中文](./README_zh.md)
 
-- 自动扫描相册中的动态照片，并按拍摄日期分组展示
-- 单选、多选或按日期批量选择照片
-- 预览静态图片和内嵌视频，支持缩放、滑动切换、循环播放和静音
-- 提供三种处理方式：
-  - **保留照片**：导出移除动态信息后的 JPEG 图片
-  - **保留视频**：导出动态照片内嵌的 MP4 视频
-  - **照片 + 视频**：分别导出 JPEG 图片和 MP4 视频
-- 可选择保留原始动态照片，或在导出成功后将原文件移入系统回收站
-- 显示处理进度、文件大小和预计节省空间
-- 支持简体中文和英文界面
+[![Android](https://img.shields.io/badge/Android-10%2B%20(API%2029%2B)-3DDC84?logo=android&logoColor=white)](https://developer.android.com)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.x-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
+[![Privacy](https://img.shields.io/badge/Processing-100%25%20Local-0F9D58)](#privacy)
 
-## 使用方法
+</div>
 
-1. 首次启动时授予照片访问权限。
-2. 在照片网格中选择要处理的动态照片；点击照片可进入预览。
-3. 选择“保留照片”“保留视频”或“照片 + 视频”。
-4. 根据需要决定是否删除原图，然后确认处理。
-5. 导出的文件会保存到原文件所在目录；若无法获取原目录，则保存到 `DCIM/Camera`。
+---
 
-若选择删除原图，Android 会显示系统确认窗口。小米设备使用系统删除确认，其他设备优先移入系统回收站。
+## Why This Project Exists
 
-## 文件命名
+Motion Photos pack a full MP4 video clip inside a single JPEG file, quietly consuming gigabytes of gallery space. While batch-splitting or stripping motion parts is straightforward in principle, **Motion Photo Manager** is an exploration into how far a focused utility can push **Jetpack Compose interaction design**: interruptible spring transitions, seamless multi-state morphing surfaces, pixel-accurate gesture handoffs, and restrained haptic feedback.
 
-| 处理结果 | 文件名示例 |
+---
+
+## UI & Interaction Craftsmanship
+
+### Interruptible Shared-Element Transitions
+- **Mid-flight interruption & catch**: Drag down during an opening zoom to immediately intercept the spring and pull the photo back, or tap a returning thumbnail mid-flight to catch it and re-open seamlessly.
+- **Top-chrome Z-order split blending**: Photos partially tucked beneath the top bar or sticky date header open from underneath, cross above once clear, and clip cleanly on return with a blended top slice.
+- **Scroll-preserving dismissal**: Returning from any photo — even after swiping to an off-screen item — never hijacks your grid scroll position; off-screen returns gracefully shrink and fade toward the screen center.
+- **Thumbnail-proximal selection fade**: Selection tints and checkboxes travel with the hero photo and fade only within the 35% range closest to the grid cell, avoiding distracting color flashes during full-screen zoom.
+
+### Morphing Floating Console & Pull-Up Details Sheet
+- **Capsule-to-filmstrip metamorphosis**: An idle floating capsule expands with selection stats, then morphs into a full-width, transparent bottom filmstrip in preview while a selected-count badge peeks out horizontally from behind the thumbnail row.
+- **Integrated pull-up details panel**: Swipe up on either the photo or the bottom bar to pull out an integrated EXIF & storage sheet while the filmstrip stays anchored at the top and the photo smoothly scales into the remaining viewport.
+- **Two-stage vertical dismissal**: Swiping down when details are open first collapses the sheet; a second swipe down dismisses the preview back to the grid.
+- **Rich local metadata**: Displays total, still-photo, and embedded-video sizes, motion duration (`MediaMetadataRetriever`), camera device & exposure parameters (`ExifInterface`), storage path, and reverse-geocoded shot location (`Geocoder`, with coordinate fallback and tap-to-open-Maps confirmation).
+
+### Gallery-Grade Motion Preview
+- **Zero-black-frame video reveal**: Preloads a 3-photo sliding window (current + adjacent photos & videos) and keeps the static image underneath until `MediaPlayer` confirms the first video frame is rendered.
+- **Focal-point zoom & long-press playback**: Double-tap or pinch-zoom anchored at your finger's focal point; long-press anywhere (with haptic confirmation) to play the embedded clip, with session-persistent mute state across swipes.
+- **Immersive & All-Photos modes**: Single-tap to toggle distraction-free immersive mode without shifting home-screen top bar insets; tap the preview title area to drop down a centered All-Photos filmstrip for instant jumping.
+
+### Effortless Grid Browsing, Sorting & Haptics
+- **5 custom-drawn sort modes**: Switch between newest/oldest date, largest video size, largest still photo size, or largest total file size via unified `2.dp`-stroke square vector icons with directional triangle badges.
+- **Drag-to-select with edge auto-scroll**: Long-press any thumbnail and drag across the grid to batch-select or deselect, with smooth edge auto-scrolling and subtle `CLOCK_TICK` haptics on every newly crossed item.
+- **Hidden fast scroller**: A slim right-edge thumb appears while scrolling, revealing a floating month or file-size bubble as you scrub.
+- **Long-press clear confirmation**: Long-press *"Selected N"* on the floating console to quickly clear your entire selection.
+
+---
+
+## Core Capabilities
+
+- **Batch Processing Modes**:
+  - **Retain Photo**: Export the still JPEG without the embedded video payload.
+  - **Retain Video**: Extract the embedded MP4 clip as a standalone video file.
+  - **Photo + Video**: Split and export both the still JPEG and MP4 video.
+- **Safe Original Handling**: Optionally keep original Motion Photos untouched, or move them to the system trash after successful export (with system confirmation dialogs).
+- **Live Storage Insights**: Real-time calculation of original vs. converted sizes and reclaimed space before and during batch runs.
+- **Bilingual UI**: Full support for English and Simplified Chinese.
+
+---
+
+## How to Use
+
+1. Grant photo access permissions on first launch (`READ_MEDIA_IMAGES` / `ACCESS_MEDIA_LOCATION`).
+2. Tap any photo to preview, or tap checkboxes / long-press and drag to batch-select items.
+3. Choose **Photo**, **Video**, or **Photo+Video** in the top bar, and toggle **Delete original** as needed.
+4. Tap the primary action button on the floating console and confirm to start processing.
+5. Exported files are saved alongside the original file (or in `DCIM/Camera` if the source path is unavailable).
+
+---
+
+## Output File Naming
+
+| Output Type | Example Filename |
 | --- | --- |
-| 静态图片 | `STILL_IMG_20260101_120000.jpg` |
-| 内嵌视频 | `VIDEO_IMG_20260101_120000.mp4` |
+| Still Photo | `STILL_IMG_20260101_120000.jpg` |
+| Motion Video | `VIDEO_IMG_20260101_120000.mp4` |
 
-## 兼容性
+---
 
-- Android 10（API 29）及以上
-- 当前仅构建 `arm64-v8a` 架构
-- 识别 JPEG 容器中的动态照片，当前扫描的文件名模式包括 `MVIMG_*`、`PXL_*` 和 `*_MP.jpg`
-- 支持通过 `GCamera:MicroVideoOffset` 或 Motion Photo XMP 中的视频长度信息定位内嵌视频
+## Compatibility
 
-不同厂商可能使用不同的动态照片格式或文件名规则，因此部分设备生成的动态照片可能暂时无法识别。建议先用少量文件测试，并在确认导出结果正常后再批量处理或删除原图。
+- **OS**: Android 10 (API 29) and above
+- **ABI**: `arm64-v8a`
+- **Detection**: Scans JPEG motion photos matching `MVIMG_*`, `PXL_*`, and `*_MP.jpg`, locating embedded MP4 streams via `GCamera:MicroVideoOffset` or Motion Photo XMP metadata.
 
-## 从源码构建
+> [!NOTE]
+> Motion Photo containers and filename conventions vary across device manufacturers. Please test with a few photos first before enabling **Delete original** on large batches.
 
-使用最新版 Android Studio 打开项目，等待 Gradle 同步完成后构建并安装 `app` 模块即可。
+---
 
-项目主要使用：
+## Tech Stack
 
-- Kotlin
-- Jetpack Compose + Material 3
-- Android MediaStore
-- Coil
+- **Language & UI**: Kotlin, Jetpack Compose, Material 3, [Capsule](https://github.com/Kyant0/Capsule) continuous rounded rectangles
+- **Media & Storage**: Android `MediaStore`, `ExifInterface`, `MediaMetadataRetriever`, `MediaPlayer`, `Geocoder`
+- **Image Loading**: [Coil](https://coil-kt.github.io/coil/)
 
-## 隐私说明
+---
 
-所有扫描、预览和文件拆分均在设备本地完成。应用未声明网络权限，不会将照片上传到服务器。
+## Build from Source
 
-## 反馈
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/lsy223622/MotionPhotoManager.git
+   ```
+2. Open the project in Android Studio and let Gradle sync.
+3. Build and run the `app` module on an `arm64-v8a` device (Android 10+).
 
-如遇到无法识别的动态照片、导出异常或设备兼容问题，请提交 [Issue](https://github.com/lsy223622/MotionPhotoManager/issues)，并附上设备型号、Android 版本、照片来源及复现步骤。请勿上传包含隐私信息的原始照片。
+---
+
+## Privacy
+
+All scanning, previewing, metadata extraction, and file splitting happen **100% locally on your device**. The app declares no `INTERNET` permission and never uploads your photos anywhere.
+
+---
+
+## Feedback
+
+Found an unrecognized Motion Photo format or device-specific quirk? Please open an [Issue](https://github.com/lsy223622/MotionPhotoManager/issues) with your device model, Android version, and reproduction steps (please avoid attaching private original photos).
