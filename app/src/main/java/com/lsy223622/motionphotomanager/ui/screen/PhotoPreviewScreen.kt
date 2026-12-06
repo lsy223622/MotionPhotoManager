@@ -892,7 +892,7 @@ internal fun MotionPhotoPreviewScreen(
                         }
                     }
                     .pointerInput(isActivePage, pageVideoPath) {
-                        var suppressedPressOffset: Offset? = null
+                        var suppressTapForCurrentCycle = false
                         fun handleSingleTap() {
                             if (phase == PreviewPhase.Settled && !isDraggingToDismiss) {
                                 when {
@@ -903,17 +903,16 @@ internal fun MotionPhotoPreviewScreen(
                             }
                         }
                         detectTapGestures(
-                            onTap = { tapOffset ->
-                                if (tapOffset == suppressedPressOffset) {
-                                    suppressedPressOffset = null
+                            onTap = {
+                                if (suppressTapForCurrentCycle) {
+                                    suppressTapForCurrentCycle = false
                                 } else {
-                                    suppressedPressOffset = null
                                     handleSingleTap()
                                 }
                             },
                             onDoubleTap = { tapOffset ->
-                                if (suppressedPressOffset != null) {
-                                    suppressedPressOffset = null
+                                if (suppressTapForCurrentCycle) {
+                                    suppressTapForCurrentCycle = false
                                     handleSingleTap()
                                     return@detectTapGestures
                                 }
@@ -959,20 +958,24 @@ internal fun MotionPhotoPreviewScreen(
                                     }
                                 }
                             },
-                            onPress = { pressOffset ->
+                            onPress = {
                                 if (isActivePage && (pageVideoPath != null || isLoading)) {
                                     val releasedBeforeThreshold = withTimeoutOrNull(180L) {
                                         tryAwaitRelease()
                                     } != null
 
                                     if (!releasedBeforeThreshold && !isDraggingToDismiss) {
-                                        suppressedPressOffset = pressOffset
+                                        suppressTapForCurrentCycle = true
                                         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        var releasedCleanly = false
                                         try {
                                             pressPlay = true
-                                            tryAwaitRelease()
+                                            releasedCleanly = tryAwaitRelease()
                                         } finally {
                                             pressPlay = false
+                                            if (!releasedCleanly) {
+                                                suppressTapForCurrentCycle = false
+                                            }
                                         }
                                     }
                                 }
