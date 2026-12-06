@@ -20,8 +20,29 @@ android {
         }
     }
 
+    signingConfigs {
+        val storeFilePath = System.getenv("SIGNING_STORE_FILE")?.takeIf { it.isNotBlank() }
+        val storePasswordValue = System.getenv("SIGNING_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+        val keyAliasValue = System.getenv("SIGNING_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+        val keyPasswordValue = System.getenv("SIGNING_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+        if (storeFilePath != null &&
+            storePasswordValue != null &&
+            keyAliasValue != null &&
+            keyPasswordValue != null &&
+            file(storeFilePath).exists()
+        ) {
+            create("release") {
+                storeFile = file(storeFilePath)
+                storePassword = storePasswordValue
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
