@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -41,6 +42,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -73,6 +75,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -84,6 +87,7 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.ui.MotionPhotoViewModel
+import com.lsy223622.motionphotomanager.ui.PhotoSortMode
 import com.lsy223622.motionphotomanager.ui.components.BottomFloatingConsole
 import com.lsy223622.motionphotomanager.ui.screen.ClosingPhotoFlight
 import com.lsy223622.motionphotomanager.ui.screen.ClosingPhotoOverlay
@@ -93,6 +97,7 @@ import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoGrid
 import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoPreviewScreen
 import com.lsy223622.motionphotomanager.ui.screen.PhotoBoundsRegistry
 import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByTimestampDesc
+import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByVideoSizeDesc
 import com.lsy223622.motionphotomanager.ui.theme.MotionPhotoManagerTheme
 import kotlinx.coroutines.launch
 import android.graphics.Color as AndroidColor
@@ -166,8 +171,12 @@ class MainActivity : ComponentActivity() {
 
                 val boundsRegistry = remember { PhotoBoundsRegistry() }
                 val gridScrollState = rememberLazyListState()
-                val orderedPhotos = remember(uiState.photos) {
-                    sortPhotosByTimestampDesc(uiState.photos)
+                val view = LocalView.current
+                val orderedPhotos = remember(uiState.photos, uiState.sortMode) {
+                    when (uiState.sortMode) {
+                        PhotoSortMode.DATE_DESC -> sortPhotosByTimestampDesc(uiState.photos)
+                        PhotoSortMode.VIDEO_SIZE_DESC -> sortPhotosByVideoSizeDesc(uiState.photos)
+                    }
                 }
                 var closingFlight by remember { mutableStateOf<ClosingPhotoFlight?>(null) }
                 var openOverride by remember { mutableStateOf<FlightLiveState?>(null) }
@@ -179,6 +188,11 @@ class MainActivity : ComponentActivity() {
                 var previewDetailsClearancePx by remember { mutableIntStateOf(0) }
 
                 val animateDetailsTo: (Boolean) -> Unit = { expand ->
+                    val changingState = (expand && previewDetailsProgress.targetValue < 0.5f) ||
+                        (!expand && previewDetailsProgress.targetValue >= 0.5f)
+                    if (changingState) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    }
                     if (expand) isPreviewImmersive = false
                     detailsScope.launch {
                         previewDetailsProgress.animateTo(
@@ -247,8 +261,10 @@ class MainActivity : ComponentActivity() {
                                 photoCount = uiState.photos.size,
                                 isInitialScanLoading = uiState.isLoading && uiState.photos.isEmpty(),
                                 selectedMode = uiState.processingMode,
+                                sortMode = uiState.sortMode,
                                 deleteOriginalAfterProcessing = uiState.deleteOriginalAfterProcessing,
                                 onModeSelected = { viewModel.setProcessingMode(it) },
+                                onSortModeSelected = { viewModel.setSortMode(it) },
                                 onDeleteOriginalChanged = {
                                     viewModel.setDeleteOriginalAfterProcessing(it)
                                 }
@@ -270,6 +286,7 @@ class MainActivity : ComponentActivity() {
                                 selectedIds = uiState.selectedIds,
                                 activePreviewPhotoId = uiState.previewPhoto?.id,
                                 closingPhotoId = closingFlight?.photo?.id,
+                                sortMode = uiState.sortMode,
                                 boundsRegistry = boundsRegistry,
                                 isRefreshing = uiState.isLoading && uiState.photos.isNotEmpty(),
                                 onRefresh = { viewModel.loadPhotos() },
@@ -351,6 +368,7 @@ class MainActivity : ComponentActivity() {
                         onStartProcessing = { viewModel.startProcessing(trashLauncher) },
                         onStopProcessing = { viewModel.requestStopProcessing() },
                         onSetConfirming = { viewModel.setConfirming(it) },
+                        onClearSelection = { viewModel.clearSelection() },
                         onPreviewPhoto = { openPhotoPreview(it) },
                         isImmersiveInPreview = isPreviewImmersive,
                         detailsProgressInPreview = previewDetailsProgress.value,
@@ -374,11 +392,14 @@ private fun HomeTopBar(
     photoCount: Int,
     isInitialScanLoading: Boolean,
     selectedMode: MotionPhotoProcessingMode,
+    sortMode: PhotoSortMode,
     deleteOriginalAfterProcessing: Boolean,
     onModeSelected: (MotionPhotoProcessingMode) -> Unit,
+    onSortModeSelected: (PhotoSortMode) -> Unit,
     onDeleteOriginalChanged: (Boolean) -> Unit
 ) {
     var isHelpVisible by remember { mutableStateOf(false) }
+    var isSortVisible by remember { mutableStateOf(false) }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -409,14 +430,67 @@ private fun HomeTopBar(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Box {
-                    IconButton(onClick = { isHelpVisible = true }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
-                            contentDescription = stringResource(R.string.processing_mode_help),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        IconButton(onClick = { isSortVisible = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                contentDescription = stringResource(R.string.sort_photos),
+                                tint = if (sortMode == PhotoSortMode.VIDEO_SIZE_DESC) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = isSortVisible,
+                            onDismissRequest = { isSortVisible = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.sort_by_date)) },
+                                trailingIcon = {
+                                    if (sortMode == PhotoSortMode.DATE_DESC) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    onSortModeSelected(PhotoSortMode.DATE_DESC)
+                                    isSortVisible = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.sort_by_video_size)) },
+                                trailingIcon = {
+                                    if (sortMode == PhotoSortMode.VIDEO_SIZE_DESC) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    onSortModeSelected(PhotoSortMode.VIDEO_SIZE_DESC)
+                                    isSortVisible = false
+                                }
+                            )
+                        }
                     }
+
+                    Box {
+                        IconButton(onClick = { isHelpVisible = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                                contentDescription = stringResource(R.string.processing_mode_help),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
 
                     DropdownMenu(
                         expanded = isHelpVisible,
@@ -443,6 +517,7 @@ private fun HomeTopBar(
                             },
                             onClick = { isHelpVisible = false }
                         )
+                    }
                     }
                 }
             }

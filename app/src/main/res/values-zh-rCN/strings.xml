@@ -56,4 +56,18 @@
     <string name="detail_storage_path">存储路径</string>
     <string name="detail_unknown">未知</string>
     <string name="detail_date_format">yyyy年M月d日 HH:mm:ss</string>
+    <string name="detail_video_duration">实况时长</string>
+    <string name="detail_video_duration_seconds">%.1f 秒</string>
+    <string name="detail_camera_device">拍摄设备</string>
+    <string name="detail_camera_params">拍摄参数</string>
+
+    <!-- Sort, Fast Scroll & Clear Selection -->
+    <string name="sort_photos">排序方式</string>
+    <string name="sort_by_date">按拍摄时间（最新优先）</string>
+    <string name="sort_by_video_size">按视频体积（从大到小）</string>
+    <string name="sorted_by_video_size_header">按视频体积排序</string>
+    <string name="clear_selection_title">清空已选</string>
+    <string name="clear_selection_message">确定取消已选择的 %d 张照片吗？</string>
+    <string name="clear_selection_confirm">清空</string>
+    <string name="fast_scroll_month_format">yyyy年M月</string>
 </resources>

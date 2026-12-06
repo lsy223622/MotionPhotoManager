@@ -1,5 +1,7 @@
 package com.lsy223622.motionphotomanager.ui.components
 
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColor
@@ -19,11 +21,16 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,12 +54,14 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -71,6 +80,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -79,6 +89,7 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,6 +105,8 @@ import com.lsy223622.motionphotomanager.R
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.ui.UiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -122,13 +135,14 @@ private enum class PrimaryButtonLabelMode {
 
 private const val BYTES_PER_MB = 1024.0 * 1024.0
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun BottomFloatingConsole(
     uiState: UiState,
     onStartProcessing: () -> Unit,
     onStopProcessing: () -> Unit,
     onSetConfirming: (Boolean) -> Unit,
+    onClearSelection: () -> Unit = {},
     onPreviewPhoto: (MotionPhoto) -> Unit,
     isImmersiveInPreview: Boolean = false,
     detailsProgressInPreview: Float = 0f,
@@ -137,6 +151,8 @@ fun BottomFloatingConsole(
     onExpandedDetailsHeightChanged: (totalHeightPx: Int, travelHeightPx: Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
+    var showClearSelectionDialog by remember { mutableStateOf(false) }
     val isSelecting = uiState.selectedIds.isNotEmpty() && !uiState.isProcessing
     val showExpandedConsole = isSelecting || uiState.isProcessing
     val previewPhotoId = uiState.previewPhoto?.id
@@ -151,7 +167,7 @@ fun BottomFloatingConsole(
     var surfaceCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val currentOnDragDetails by rememberUpdatedState(onDragDetails)
     val currentOnSettleDetails by rememberUpdatedState(onSettleDetails)
-    val detailsContentHeight = 264.dp
+    val detailsContentHeight = 316.dp
     val detailsExtraHeight = detailsContentHeight + if (showExpandedConsole) 0.dp else navBarBottom
     val targetExpandedDetailsHeightPx = with(density) {
         ((if (showExpandedConsole) 68.dp else 0.dp) + detailsContentHeight + navBarBottom).roundToPx()
@@ -832,6 +848,7 @@ fun BottomFloatingConsole(
                     uiState.previewPhoto?.let { photo ->
                         PhotoDetailsContent(
                             photo = photo,
+                            previewVideoPath = uiState.previewVideoPath,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
@@ -879,7 +896,18 @@ fun BottomFloatingConsole(
                     transitionSpec = {
                         fadeIn(tween(durationMillis = 150)) togetherWith fadeOut(tween(durationMillis = 90))
                     },
-                    modifier = Modifier.padding(start = 16.dp),
+                    modifier = Modifier
+                        .padding(start = 16.dp)
+                        .combinedClickable(
+                            enabled = !isInPreview && leftLabelMode == LeftLabelMode.Selecting,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showClearSelectionDialog = true
+                            }
+                        ),
                     contentAlignment = Alignment.CenterStart,
                     label = "ConsoleLeftLabel"
                 ) { mode ->
@@ -995,6 +1023,29 @@ fun BottomFloatingConsole(
             }
         }
     }
+
+    if (showClearSelectionDialog && uiState.selectedIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showClearSelectionDialog = false },
+            title = { Text(stringResource(R.string.clear_selection_title)) },
+            text = { Text(stringResource(R.string.clear_selection_message, uiState.selectedIds.size)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearSelectionDialog = false
+                        onClearSelection()
+                    }
+                ) {
+                    Text(stringResource(R.string.clear_selection_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearSelectionDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
 }
 
 private fun calculateConvertedBytes(
@@ -1018,13 +1069,104 @@ private fun calculateVideoBytes(photo: MotionPhoto): Long {
     return photo.videoOffset.coerceAtLeast(0L)
 }
 
+private data class PhotoExtraDetails(
+    val videoDurationMs: Long? = null,
+    val deviceName: String? = null,
+    val cameraParams: String? = null
+)
+
 @Composable
 private fun PhotoDetailsContent(
     photo: MotionPhoto,
+    previewVideoPath: String?,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val dateFormatPattern = stringResource(R.string.detail_date_format)
     val unknownText = stringResource(R.string.detail_unknown)
+    var extraDetails by remember(photo.id) { mutableStateOf(PhotoExtraDetails()) }
+
+    LaunchedEffect(photo.id, previewVideoPath) {
+        val loaded = withContext(Dispatchers.IO) {
+            val durationMs = previewVideoPath?.let { path ->
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(path)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }
+
+            var deviceName: String? = null
+            var cameraParams: String? = null
+            runCatching {
+                context.contentResolver.openInputStream(photo.uri)?.use { stream ->
+                    val exif = ExifInterface(stream)
+                    val make = exif.getAttribute(ExifInterface.TAG_MAKE)?.trim().orEmpty()
+                    val model = exif.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty()
+                    deviceName = when {
+                        model.isNotEmpty() && make.isNotEmpty() && model.startsWith(make, ignoreCase = true) -> model
+                        model.isNotEmpty() && make.isNotEmpty() -> "$make $model"
+                        model.isNotEmpty() -> model
+                        make.isNotEmpty() -> make
+                        else -> null
+                    }
+
+                    val parts = buildList {
+                        val focal35 = exif.getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0)
+                        if (focal35 > 0) {
+                            add("${focal35}mm")
+                        } else {
+                            val focalRaw = exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0.0)
+                            if (focalRaw > 0.0) {
+                                add(String.format(Locale.getDefault(), "%.1fmm", focalRaw))
+                            }
+                        }
+
+                        val fNumber = exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0.0)
+                        if (fNumber > 0.0) {
+                            val formattedF = if (fNumber % 1.0 == 0.0) {
+                                String.format(Locale.getDefault(), "f/%.0f", fNumber)
+                            } else {
+                                String.format(Locale.getDefault(), "f/%.1f", fNumber)
+                            }
+                            add(formattedF)
+                        }
+
+                        val exposureSec = exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0)
+                        if (exposureSec > 0.0) {
+                            val formattedShutter = if (exposureSec < 0.5) {
+                                val denom = (1.0 / exposureSec).roundToInt().coerceAtLeast(1)
+                                "1/${denom}s"
+                            } else {
+                                String.format(Locale.getDefault(), "%.1fs", exposureSec)
+                            }
+                            add(formattedShutter)
+                        }
+
+                        val iso = (exif.getAttribute("PhotographicSensitivity")
+                            ?: exif.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS))?.trim()
+                        if (!iso.isNullOrEmpty()) {
+                            add("ISO $iso")
+                        }
+                    }
+                    if (parts.isNotEmpty()) {
+                        cameraParams = parts.joinToString(" · ")
+                    }
+                }
+            }
+            PhotoExtraDetails(
+                videoDurationMs = durationMs,
+                deviceName = deviceName,
+                cameraParams = cameraParams
+            )
+        }
+        extraDetails = loaded
+    }
+
     val formattedDate = remember(photo.id, photo.dateTaken, photo.dateModified, dateFormatPattern) {
         val timestamp = when {
             photo.dateTaken > 0L -> photo.dateTaken
@@ -1046,6 +1188,9 @@ private fun PhotoDetailsContent(
     }
     val locationText = remember(photo.relativePath, unknownText) {
         photo.relativePath.trimEnd('/').ifEmpty { unknownText }
+    }
+    val durationText = extraDetails.videoDurationMs?.takeIf { it > 0L }?.let { ms ->
+        stringResource(R.string.detail_video_duration_seconds, ms / 1000.0)
     }
 
     Column(
@@ -1087,7 +1232,28 @@ private fun PhotoDetailsContent(
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            if (durationText != null) {
+                DetailMetadataRow(
+                    label = stringResource(R.string.detail_video_duration),
+                    value = durationText
+                )
+            }
+            extraDetails.deviceName?.let { device ->
+                DetailMetadataRow(
+                    label = stringResource(R.string.detail_camera_device),
+                    value = device
+                )
+            }
+            extraDetails.cameraParams?.let { params ->
+                DetailMetadataRow(
+                    label = stringResource(R.string.detail_camera_params),
+                    value = params
+                )
+            }
             DetailMetadataRow(
                 label = stringResource(R.string.detail_file_name),
                 value = photo.name,

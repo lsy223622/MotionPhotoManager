@@ -2,6 +2,7 @@ package com.lsy223622.motionphotomanager.ui.screen
 
 import android.app.Activity
 import android.media.MediaPlayer
+import android.view.HapticFeedbackConstants
 import android.view.Surface
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -954,6 +955,7 @@ internal fun MotionPhotoPreviewScreen(
 
                                     if (!releasedBeforeThreshold && !isDraggingToDismiss) {
                                         suppressNextTap = true
+                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                         try {
                                             pressPlay = true
                                             tryAwaitRelease()
@@ -1178,7 +1180,10 @@ internal fun MotionPhotoPreviewScreen(
                     }
                 },
                 onToggleMute = onToggleMute,
-                onToggleSelection = { onToggleSelection(activePhoto.id) },
+                onToggleSelection = {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onToggleSelection(activePhoto.id)
+                },
                 onToggleAllPhotos = { isAllPhotosStripExpanded = !isAllPhotosStripExpanded },
                 modifier = Modifier.onSizeChanged { topBarHeightPx = it.height }
             )

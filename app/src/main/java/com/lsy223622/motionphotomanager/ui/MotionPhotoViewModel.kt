@@ -20,6 +20,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+enum class PhotoSortMode {
+    DATE_DESC,
+    VIDEO_SIZE_DESC
+}
+
 data class UiState(
     val photos: List<MotionPhoto> = emptyList(),
     val isLoading: Boolean = false,
@@ -41,7 +46,8 @@ data class UiState(
     val previewVideoPaths: Map<Long, String> = emptyMap(),
     val isPreviewLoading: Boolean = false,
     val processingMode: MotionPhotoProcessingMode = MotionPhotoProcessingMode.PHOTO_ONLY,
-    val deleteOriginalAfterProcessing: Boolean = true
+    val deleteOriginalAfterProcessing: Boolean = true,
+    val sortMode: PhotoSortMode = PhotoSortMode.DATE_DESC
 ) {
     val previewVideoPath: String?
         get() = previewPhoto?.id?.let { previewVideoPaths[it] }
@@ -148,6 +154,16 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
                 isConfirming = false
             )
         }
+    }
+
+    fun setSortMode(mode: PhotoSortMode) {
+        _uiState.update { state ->
+            if (state.sortMode == mode) state else state.copy(sortMode = mode)
+        }
+    }
+
+    fun clearSelection() {
+        setSelection(emptySet())
     }
 
     fun setProcessingMode(mode: MotionPhotoProcessingMode) {
