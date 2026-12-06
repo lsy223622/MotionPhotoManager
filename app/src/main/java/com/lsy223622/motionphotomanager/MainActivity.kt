@@ -1,7 +1,9 @@
 package com.lsy223622.motionphotomanager
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
@@ -43,11 +45,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -413,6 +417,12 @@ private fun HomeTopBar(
 ) {
     var isHelpVisible by remember { mutableStateOf(false) }
     var isSortVisible by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val versionName = remember(context) {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -531,6 +541,39 @@ private fun HomeTopBar(
                                 )
                             },
                             onClick = { isHelpVisible = false }
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        val repoLabel = stringResource(R.string.github_repository)
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (versionName.isNotEmpty()) {
+                                        "v$versionName · $repoLabel"
+                                    } else {
+                                        repoLabel
+                                    }
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            onClick = {
+                                isHelpVisible = false
+                                val repoIntent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://github.com/lsy223622/MotionPhotoManager")
+                                )
+                                runCatching {
+                                    context.startActivity(repoIntent)
+                                }.onFailure {
+                                    Toast.makeText(context, R.string.open_link_failed, Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         )
                     }
                     }

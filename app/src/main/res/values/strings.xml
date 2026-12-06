@@ -79,4 +79,6 @@
     <string name="clear_selection_message">Deselect all %d selected photos?</string>
     <string name="clear_selection_confirm">Clear</string>
     <string name="fast_scroll_month_format">MMM yyyy</string>
+    <string name="github_repository">GitHub Repository</string>
+    <string name="open_link_failed">Unable to open browser</string>
 </resources>

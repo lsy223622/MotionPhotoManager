@@ -79,4 +79,6 @@
     <string name="clear_selection_message">确定取消已选择的 %d 张照片吗？</string>
     <string name="clear_selection_confirm">清空</string>
     <string name="fast_scroll_month_format">yyyy年M月</string>
+    <string name="github_repository">GitHub 仓库</string>
+    <string name="open_link_failed">无法打开浏览器</string>
 </resources>
