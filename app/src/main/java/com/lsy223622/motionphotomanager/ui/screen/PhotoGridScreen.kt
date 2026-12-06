@@ -106,23 +106,28 @@ internal fun MotionPhotoGrid(
 ) {
     val dateFormat = stringResource(R.string.date_group_title_format)
     val monthLabelFormat = stringResource(R.string.fast_scroll_month_format)
+    val isDateSort = sortMode == PhotoSortMode.DATE_DESC || sortMode == PhotoSortMode.DATE_ASC
     val groupedPhotos = remember(photos, dateFormat, sortMode) {
-        if (sortMode == PhotoSortMode.DATE_DESC) {
-            buildDateGroups(photos, dateFormat)
+        if (isDateSort) {
+            buildDateGroups(
+                photos = photos,
+                titleFormat = dateFormat,
+                ascending = sortMode == PhotoSortMode.DATE_ASC
+            )
         } else {
             emptyList()
         }
     }
-    val videoSizeRows = remember(photos, sortMode) {
-        if (sortMode == PhotoSortMode.VIDEO_SIZE_DESC) {
+    val sizeSortedRows = remember(photos, sortMode) {
+        if (!isDateSort) {
             photos.chunked(4)
         } else {
             emptyList()
         }
     }
-    val itemLabels = remember(groupedPhotos, videoSizeRows, sortMode, monthLabelFormat) {
+    val itemLabels = remember(groupedPhotos, sizeSortedRows, sortMode, monthLabelFormat) {
         buildList {
-            if (sortMode == PhotoSortMode.DATE_DESC) {
+            if (isDateSort) {
                 val monthFormatter = SimpleDateFormat(monthLabelFormat, Locale.getDefault())
                 groupedPhotos.forEach { group ->
                     val label = group.photos.firstOrNull()?.let { photo ->
@@ -135,12 +140,12 @@ internal fun MotionPhotoGrid(
                     add(label) // spacer
                 }
             } else {
-                val headerLabel = videoSizeRows.firstOrNull()?.firstOrNull()?.let {
-                    formatGridVideoSize(it.videoOffset)
+                val headerLabel = sizeSortedRows.firstOrNull()?.firstOrNull()?.let {
+                    formatGridSize(resolveSortMetricBytes(it, sortMode))
                 }.orEmpty()
                 add(headerLabel) // stickyHeader
-                videoSizeRows.forEach { row ->
-                    add(row.firstOrNull()?.let { formatGridVideoSize(it.videoOffset) }.orEmpty())
+                sizeSortedRows.forEach { row ->
+                    add(row.firstOrNull()?.let { formatGridSize(resolveSortMetricBytes(it, sortMode)) }.orEmpty())
                 }
             }
         }
@@ -265,7 +270,7 @@ internal fun MotionPhotoGrid(
                 bottom = bottomContentPadding
             )
         ) {
-            if (sortMode == PhotoSortMode.DATE_DESC) {
+            if (isDateSort) {
                 groupedPhotos.forEach { group ->
                     val selectedCount = group.photoIds.count { it in selectedIds }
                     val dayCheckState = when (selectedCount) {
@@ -335,9 +340,14 @@ internal fun MotionPhotoGrid(
                     allSelectedCount == allPhotoIds.size -> CircleCheckState.Checked
                     else -> CircleCheckState.Indeterminate
                 }
-                stickyHeader(key = "header_video_size") {
+                stickyHeader(key = "header_${sortMode.name}") {
+                    val headerTitle = when (sortMode) {
+                        PhotoSortMode.PHOTO_SIZE_DESC -> stringResource(R.string.sorted_by_photo_size_header)
+                        PhotoSortMode.FILE_SIZE_DESC -> stringResource(R.string.sorted_by_file_size_header)
+                        else -> stringResource(R.string.sorted_by_video_size_header)
+                    }
                     DateGroupHeader(
-                        title = stringResource(R.string.sorted_by_video_size_header),
+                        title = headerTitle,
                         count = photos.size,
                         state = allCheckState,
                         onToggle = {
@@ -350,8 +360,8 @@ internal fun MotionPhotoGrid(
                     )
                 }
                 items(
-                    items = videoSizeRows,
-                    key = { rowPhotos -> "row_size_${rowPhotos.first().id}" }
+                    items = sizeSortedRows,
+                    key = { rowPhotos -> "row_size_${sortMode.name}_${rowPhotos.first().id}" }
                 ) { rowPhotos ->
                     Row(
                         modifier = Modifier
@@ -365,7 +375,7 @@ internal fun MotionPhotoGrid(
                                 isSelected = selectedIds.contains(photo.id),
                                 showSelectionControls = showThumbnailCheckboxes,
                                 isPreviewing = activePreviewPhotoId == photo.id || closingPhotoId == photo.id,
-                                videoSizeBadge = formatGridVideoSize(photo.videoOffset),
+                                videoSizeBadge = formatGridSize(resolveSortMetricBytes(photo, sortMode)),
                                 boundsRegistry = boundsRegistry,
                                 onPreviewPhoto = onPreviewPhoto,
                                 onToggleSelection = {
@@ -655,9 +665,22 @@ private fun GridFastScroller(
     }
 }
 
-private fun formatGridVideoSize(videoOffset: Long): String {
-    val mb = videoOffset.coerceAtLeast(0L) / (1024.0 * 1024.0)
-    return String.format(Locale.getDefault(), "%.1f MB", mb)
+private fun resolveSortMetricBytes(photo: MotionPhoto, sortMode: PhotoSortMode): Long {
+    return when (sortMode) {
+        PhotoSortMode.VIDEO_SIZE_DESC -> photo.videoOffset.coerceAtLeast(0L)
+        PhotoSortMode.PHOTO_SIZE_DESC -> (photo.size - photo.videoOffset.coerceAtLeast(0L)).coerceAtLeast(0L)
+        PhotoSortMode.FILE_SIZE_DESC -> photo.size.coerceAtLeast(0L)
+        else -> 0L
+    }
+}
+
+private fun formatGridSize(bytes: Long): String {
+    val safeBytes = bytes.coerceAtLeast(0L)
+    return if (safeBytes >= 1024L * 1024L) {
+        String.format(Locale.getDefault(), "%.1f MB", safeBytes / (1024.0 * 1024.0))
+    } else {
+        String.format(Locale.getDefault(), "%.0f KB", safeBytes / 1024.0)
+    }
 }
 
 private data class DatePhotoGroup(
@@ -667,16 +690,23 @@ private data class DatePhotoGroup(
     val photos: List<MotionPhoto>
 )
 
-private fun buildDateGroups(photos: List<MotionPhoto>, titleFormat: String): List<DatePhotoGroup> {
+private fun buildDateGroups(
+    photos: List<MotionPhoto>,
+    titleFormat: String,
+    ascending: Boolean = false
+): List<DatePhotoGroup> {
     val keyFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
     val titleFormatter = SimpleDateFormat(titleFormat, Locale.getDefault())
 
-    val grouped = photos
-        .sortedByDescending { resolvePhotoTimestamp(it) }
-        .groupBy { photo ->
-            val time = resolvePhotoTimestamp(photo)
-            keyFormatter.format(Date(time))
-        }
+    val sorted = if (ascending) {
+        photos.sortedBy { resolvePhotoTimestamp(it) }
+    } else {
+        photos.sortedByDescending { resolvePhotoTimestamp(it) }
+    }
+    val grouped = sorted.groupBy { photo ->
+        val time = resolvePhotoTimestamp(photo)
+        keyFormatter.format(Date(time))
+    }
 
     return grouped.map { (key, groupPhotos) ->
         val firstTimestamp = resolvePhotoTimestamp(groupPhotos.first())
@@ -693,9 +723,27 @@ internal fun sortPhotosByTimestampDesc(photos: List<MotionPhoto>): List<MotionPh
     return photos.sortedByDescending { resolvePhotoTimestamp(it) }
 }
 
+internal fun sortPhotosByTimestampAsc(photos: List<MotionPhoto>): List<MotionPhoto> {
+    return photos.sortedBy { resolvePhotoTimestamp(it) }
+}
+
 internal fun sortPhotosByVideoSizeDesc(photos: List<MotionPhoto>): List<MotionPhoto> {
     return photos.sortedWith(
         compareByDescending<MotionPhoto> { it.videoOffset.coerceAtLeast(0L) }
+            .thenByDescending { resolvePhotoTimestamp(it) }
+    )
+}
+
+internal fun sortPhotosByPhotoSizeDesc(photos: List<MotionPhoto>): List<MotionPhoto> {
+    return photos.sortedWith(
+        compareByDescending<MotionPhoto> { (it.size - it.videoOffset.coerceAtLeast(0L)).coerceAtLeast(0L) }
+            .thenByDescending { resolvePhotoTimestamp(it) }
+    )
+}
+
+internal fun sortPhotosByFileSizeDesc(photos: List<MotionPhoto>): List<MotionPhoto> {
+    return photos.sortedWith(
+        compareByDescending<MotionPhoto> { it.size.coerceAtLeast(0L) }
             .thenByDescending { resolvePhotoTimestamp(it) }
     )
 }

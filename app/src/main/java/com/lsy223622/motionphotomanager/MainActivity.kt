@@ -18,6 +18,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -42,8 +43,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -70,6 +74,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -96,6 +101,9 @@ import com.lsy223622.motionphotomanager.ui.screen.GridThumbnailCornerRadius
 import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoGrid
 import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoPreviewScreen
 import com.lsy223622.motionphotomanager.ui.screen.PhotoBoundsRegistry
+import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByFileSizeDesc
+import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByPhotoSizeDesc
+import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByTimestampAsc
 import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByTimestampDesc
 import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByVideoSizeDesc
 import com.lsy223622.motionphotomanager.ui.theme.MotionPhotoManagerTheme
@@ -175,7 +183,10 @@ class MainActivity : ComponentActivity() {
                 val orderedPhotos = remember(uiState.photos, uiState.sortMode) {
                     when (uiState.sortMode) {
                         PhotoSortMode.DATE_DESC -> sortPhotosByTimestampDesc(uiState.photos)
+                        PhotoSortMode.DATE_ASC -> sortPhotosByTimestampAsc(uiState.photos)
                         PhotoSortMode.VIDEO_SIZE_DESC -> sortPhotosByVideoSizeDesc(uiState.photos)
+                        PhotoSortMode.PHOTO_SIZE_DESC -> sortPhotosByPhotoSizeDesc(uiState.photos)
+                        PhotoSortMode.FILE_SIZE_DESC -> sortPhotosByFileSizeDesc(uiState.photos)
                     }
                 }
                 var closingFlight by remember { mutableStateOf<ClosingPhotoFlight?>(null) }
@@ -433,14 +444,14 @@ private fun HomeTopBar(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box {
                         IconButton(onClick = { isSortVisible = true }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Sort,
-                                contentDescription = stringResource(R.string.sort_photos),
-                                tint = if (sortMode == PhotoSortMode.VIDEO_SIZE_DESC) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
+                            SortModeBadgeIcon(
+                                sortMode = sortMode,
+                                tint = if (sortMode == PhotoSortMode.DATE_DESC) {
                                     MaterialTheme.colorScheme.onSurfaceVariant
-                                }
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                cutoutColor = MaterialTheme.colorScheme.surfaceContainerLow
                             )
                         }
 
@@ -448,38 +459,44 @@ private fun HomeTopBar(
                             expanded = isSortVisible,
                             onDismissRequest = { isSortVisible = false }
                         ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.sort_by_date)) },
-                                trailingIcon = {
-                                    if (sortMode == PhotoSortMode.DATE_DESC) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                },
-                                onClick = {
-                                    onSortModeSelected(PhotoSortMode.DATE_DESC)
-                                    isSortVisible = false
-                                }
+                            val sortOptions = listOf(
+                                PhotoSortMode.DATE_DESC to R.string.sort_by_date,
+                                PhotoSortMode.DATE_ASC to R.string.sort_by_date_asc,
+                                PhotoSortMode.VIDEO_SIZE_DESC to R.string.sort_by_video_size,
+                                PhotoSortMode.PHOTO_SIZE_DESC to R.string.sort_by_photo_size,
+                                PhotoSortMode.FILE_SIZE_DESC to R.string.sort_by_file_size
                             )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.sort_by_video_size)) },
-                                trailingIcon = {
-                                    if (sortMode == PhotoSortMode.VIDEO_SIZE_DESC) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                },
-                                onClick = {
-                                    onSortModeSelected(PhotoSortMode.VIDEO_SIZE_DESC)
-                                    isSortVisible = false
+                            sortOptions.forEach { (optionMode, labelRes) ->
+                                val isSelectedOption = sortMode == optionMode
+                                val optionTint = if (isSelectedOption) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
                                 }
-                            )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(labelRes)) },
+                                    leadingIcon = {
+                                        SortModeBadgeIcon(
+                                            sortMode = optionMode,
+                                            tint = optionTint,
+                                            cutoutColor = MaterialTheme.colorScheme.surfaceContainer
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (isSelectedOption) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        onSortModeSelected(optionMode)
+                                        isSortVisible = false
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -528,6 +545,71 @@ private fun HomeTopBar(
                 onModeSelected = onModeSelected,
                 onDeleteOriginalChanged = onDeleteOriginalChanged
             )
+        }
+    }
+}
+
+@Composable
+private fun SortModeBadgeIcon(
+    sortMode: PhotoSortMode,
+    tint: Color,
+    cutoutColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val baseIcon = when (sortMode) {
+        PhotoSortMode.DATE_DESC, PhotoSortMode.DATE_ASC -> Icons.Outlined.CalendarToday
+        PhotoSortMode.VIDEO_SIZE_DESC -> Icons.Outlined.Videocam
+        PhotoSortMode.PHOTO_SIZE_DESC -> Icons.Outlined.Image
+        PhotoSortMode.FILE_SIZE_DESC -> Icons.Outlined.Description
+    }
+    val isAscending = sortMode == PhotoSortMode.DATE_ASC
+
+    Box(modifier = modifier.size(24.dp)) {
+        Icon(
+            imageVector = baseIcon,
+            contentDescription = stringResource(R.string.sort_photos),
+            tint = tint,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 1.dp, top = 1.dp)
+                .size(19.dp)
+        )
+
+        Canvas(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .size(width = 10.dp, height = 8.dp)
+        ) {
+            val w = size.width
+            val h = size.height
+            val pad = w * 0.14f
+            val cutoutPath = Path().apply {
+                if (isAscending) {
+                    moveTo(w / 2f, 0f)
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                } else {
+                    moveTo(0f, 0f)
+                    lineTo(w, 0f)
+                    lineTo(w / 2f, h)
+                }
+                close()
+            }
+            drawPath(cutoutPath, color = cutoutColor)
+
+            val innerPath = Path().apply {
+                if (isAscending) {
+                    moveTo(w / 2f, pad)
+                    lineTo(w - pad, h - pad * 0.5f)
+                    lineTo(pad, h - pad * 0.5f)
+                } else {
+                    moveTo(pad, pad * 0.5f)
+                    lineTo(w - pad, pad * 0.5f)
+                    lineTo(w / 2f, h - pad)
+                }
+                close()
+            }
+            drawPath(innerPath, color = tint)
         }
     }
 }

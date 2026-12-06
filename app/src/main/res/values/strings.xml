@@ -60,12 +60,21 @@
     <string name="detail_video_duration_seconds">%.1f s</string>
     <string name="detail_camera_device">Device</string>
     <string name="detail_camera_params">Camera info</string>
+    <string name="detail_shoot_location">Shot location</string>
+    <string name="open_in_maps_title">Open in Maps</string>
+    <string name="open_in_maps_confirm">Open Maps</string>
+    <string name="open_in_maps_no_app">No map app found</string>
 
     <!-- Sort, Fast Scroll & Clear Selection -->
     <string name="sort_photos">Sort photos</string>
     <string name="sort_by_date">Date taken (newest)</string>
+    <string name="sort_by_date_asc">Date taken (oldest)</string>
     <string name="sort_by_video_size">Video size (largest)</string>
+    <string name="sort_by_photo_size">Photo size (largest)</string>
+    <string name="sort_by_file_size">File size (largest)</string>
     <string name="sorted_by_video_size_header">Sorted by video size</string>
+    <string name="sorted_by_photo_size_header">Sorted by photo size</string>
+    <string name="sorted_by_file_size_header">Sorted by file size</string>
     <string name="clear_selection_title">Clear selection</string>
     <string name="clear_selection_message">Deselect all %d selected photos?</string>
     <string name="clear_selection_confirm">Clear</string>

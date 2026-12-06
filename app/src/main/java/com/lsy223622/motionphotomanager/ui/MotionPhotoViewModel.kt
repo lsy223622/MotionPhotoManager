@@ -22,7 +22,10 @@ import java.util.Locale
 
 enum class PhotoSortMode {
     DATE_DESC,
-    VIDEO_SIZE_DESC
+    DATE_ASC,
+    VIDEO_SIZE_DESC,
+    PHOTO_SIZE_DESC,
+    FILE_SIZE_DESC
 }
 
 data class UiState(

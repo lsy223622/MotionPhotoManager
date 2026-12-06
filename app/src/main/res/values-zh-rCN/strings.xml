@@ -60,12 +60,21 @@
     <string name="detail_video_duration_seconds">%.1f 秒</string>
     <string name="detail_camera_device">拍摄设备</string>
     <string name="detail_camera_params">拍摄参数</string>
+    <string name="detail_shoot_location">拍摄地点</string>
+    <string name="open_in_maps_title">在地图中查看</string>
+    <string name="open_in_maps_confirm">打开地图</string>
+    <string name="open_in_maps_no_app">未找到可用的地图应用</string>
 
     <!-- Sort, Fast Scroll & Clear Selection -->
     <string name="sort_photos">排序方式</string>
     <string name="sort_by_date">按拍摄时间（最新优先）</string>
+    <string name="sort_by_date_asc">按拍摄时间（最旧优先）</string>
     <string name="sort_by_video_size">按视频体积（从大到小）</string>
+    <string name="sort_by_photo_size">按照片体积（从大到小）</string>
+    <string name="sort_by_file_size">按文件体积（从大到小）</string>
     <string name="sorted_by_video_size_header">按视频体积排序</string>
+    <string name="sorted_by_photo_size_header">按照片体积排序</string>
+    <string name="sorted_by_file_size_header">按文件体积排序</string>
     <string name="clear_selection_title">清空已选</string>
     <string name="clear_selection_message">确定取消已选择的 %d 张照片吗？</string>
     <string name="clear_selection_confirm">清空</string>

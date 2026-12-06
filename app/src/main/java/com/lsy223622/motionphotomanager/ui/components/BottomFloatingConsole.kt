@@ -1,7 +1,15 @@
 package com.lsy223622.motionphotomanager.ui.components
 
+import android.content.Context
+import android.content.Intent
+import android.location.Address
+import android.location.Geocoder
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColor
@@ -54,6 +62,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -106,10 +115,13 @@ import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.ui.UiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -1072,7 +1084,10 @@ private fun calculateVideoBytes(photo: MotionPhoto): Long {
 private data class PhotoExtraDetails(
     val videoDurationMs: Long? = null,
     val deviceName: String? = null,
-    val cameraParams: String? = null
+    val cameraParams: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val locationName: String? = null
 )
 
 @Composable
@@ -1085,6 +1100,7 @@ private fun PhotoDetailsContent(
     val dateFormatPattern = stringResource(R.string.detail_date_format)
     val unknownText = stringResource(R.string.detail_unknown)
     var extraDetails by remember(photo.id) { mutableStateOf(PhotoExtraDetails()) }
+    var showOpenMapDialog by remember(photo.id) { mutableStateOf(false) }
 
     LaunchedEffect(photo.id, previewVideoPath) {
         val loaded = withContext(Dispatchers.IO) {
@@ -1102,9 +1118,16 @@ private fun PhotoDetailsContent(
 
             var deviceName: String? = null
             var cameraParams: String? = null
+            var latitude: Double? = null
+            var longitude: Double? = null
             runCatching {
-                context.contentResolver.openInputStream(photo.uri)?.use { stream ->
-                    val exif = ExifInterface(stream)
+                val originalUri = runCatching { MediaStore.setRequireOriginal(photo.uri) }
+                    .getOrDefault(photo.uri)
+                val stream = runCatching { context.contentResolver.openInputStream(originalUri) }
+                    .getOrNull()
+                    ?: context.contentResolver.openInputStream(photo.uri)
+                stream?.use { inputStream ->
+                    val exif = ExifInterface(inputStream)
                     val make = exif.getAttribute(ExifInterface.TAG_MAKE)?.trim().orEmpty()
                     val model = exif.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty()
                     deviceName = when {
@@ -1156,12 +1179,30 @@ private fun PhotoDetailsContent(
                     if (parts.isNotEmpty()) {
                         cameraParams = parts.joinToString(" · ")
                     }
+
+                    @Suppress("DEPRECATION")
+                    val latLong = FloatArray(2)
+                    @Suppress("DEPRECATION")
+                    if (exif.getLatLong(latLong) && (abs(latLong[0]) > 0.0001f || abs(latLong[1]) > 0.0001f)) {
+                        latitude = latLong[0].toDouble()
+                        longitude = latLong[1].toDouble()
+                    }
                 }
             }
+
+            val locationName = if (latitude != null && longitude != null) {
+                reverseGeocodeLocation(context, latitude, longitude)
+            } else {
+                null
+            }
+
             PhotoExtraDetails(
                 videoDurationMs = durationMs,
                 deviceName = deviceName,
-                cameraParams = cameraParams
+                cameraParams = cameraParams,
+                latitude = latitude,
+                longitude = longitude,
+                locationName = locationName
             )
         }
         extraDetails = loaded
@@ -1192,6 +1233,12 @@ private fun PhotoDetailsContent(
     val durationText = extraDetails.videoDurationMs?.takeIf { it > 0L }?.let { ms ->
         stringResource(R.string.detail_video_duration_seconds, ms / 1000.0)
     }
+    val coordinatesText = if (extraDetails.latitude != null && extraDetails.longitude != null) {
+        formatCoordinates(extraDetails.latitude!!, extraDetails.longitude!!)
+    } else {
+        null
+    }
+    val shootLocationDisplay = extraDetails.locationName ?: coordinatesText
 
     Column(
         modifier = modifier,
@@ -1254,6 +1301,41 @@ private fun PhotoDetailsContent(
                     value = params
                 )
             }
+            if (shootLocationDisplay != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showOpenMapDialog = true },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.detail_shoot_location),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.58f),
+                        modifier = Modifier.padding(end = 12.dp)
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Place,
+                            contentDescription = null,
+                            tint = Color(0xFF90CAF9),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = shootLocationDisplay,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = Color(0xFF90CAF9),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
             DetailMetadataRow(
                 label = stringResource(R.string.detail_file_name),
                 value = photo.name,
@@ -1273,6 +1355,108 @@ private fun PhotoDetailsContent(
             )
         }
     }
+
+    if (showOpenMapDialog && extraDetails.latitude != null && extraDetails.longitude != null) {
+        val lat = extraDetails.latitude!!
+        val lng = extraDetails.longitude!!
+        val dialogMessage = buildString {
+            extraDetails.locationName?.let {
+                append(it)
+                append('\n')
+            }
+            append(formatCoordinates(lat, lng))
+        }
+        AlertDialog(
+            onDismissRequest = { showOpenMapDialog = false },
+            title = { Text(stringResource(R.string.open_in_maps_title)) },
+            text = { Text(dialogMessage) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showOpenMapDialog = false
+                        val geoUri = Uri.parse("geo:$lat,$lng?q=$lat,$lng(${Uri.encode(photo.name)})")
+                        val mapIntent = Intent(Intent.ACTION_VIEW, geoUri)
+                        runCatching {
+                            context.startActivity(mapIntent)
+                        }.onFailure {
+                            Toast.makeText(context, R.string.open_in_maps_no_app, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text(stringResource(R.string.open_in_maps_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOpenMapDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+}
+
+private suspend fun reverseGeocodeLocation(
+    context: Context,
+    latitude: Double,
+    longitude: Double
+): String? {
+    if (!Geocoder.isPresent()) return null
+    val geocoder = Geocoder(context, Locale.getDefault())
+    val address: Address? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        withTimeoutOrNull(4000L) {
+            suspendCancellableCoroutine { continuation ->
+                geocoder.getFromLocation(
+                    latitude,
+                    longitude,
+                    1,
+                    object : Geocoder.GeocodeListener {
+                        override fun onGeocode(addresses: MutableList<Address>) {
+                            if (continuation.isActive) {
+                                continuation.resume(addresses.firstOrNull())
+                            }
+                        }
+
+                        override fun onError(errorMessage: String?) {
+                            if (continuation.isActive) {
+                                continuation.resume(null)
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        runCatching { geocoder.getFromLocation(latitude, longitude, 1)?.firstOrNull() }.getOrNull()
+    }
+    return address?.let(::formatGeocodedAddress)
+}
+
+private fun formatGeocodedAddress(address: Address): String? {
+    val parts = listOfNotNull(
+        address.adminArea?.trim()?.takeIf { it.isNotEmpty() },
+        address.locality?.trim()?.takeIf { it.isNotEmpty() },
+        address.subLocality?.trim()?.takeIf { it.isNotEmpty() },
+        address.thoroughfare?.trim()?.takeIf { it.isNotEmpty() },
+        address.featureName?.trim()?.takeIf { it.isNotEmpty() }
+    ).distinct()
+    if (parts.isNotEmpty()) {
+        return parts.joinToString(" ")
+    }
+    return address.getAddressLine(0)?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+private fun formatCoordinates(latitude: Double, longitude: Double): String {
+    val latHemisphere = if (latitude >= 0) "N" else "S"
+    val lngHemisphere = if (longitude >= 0) "E" else "W"
+    return String.format(
+        Locale.getDefault(),
+        "%.4f°%s, %.4f°%s",
+        abs(latitude),
+        latHemisphere,
+        abs(longitude),
+        lngHemisphere
+    )
 }
 
 @Composable
