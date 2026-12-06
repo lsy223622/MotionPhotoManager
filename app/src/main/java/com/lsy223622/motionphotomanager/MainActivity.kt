@@ -448,11 +448,7 @@ private fun HomeTopBar(
                         IconButton(onClick = { isSortVisible = true }) {
                             SortModeBadgeIcon(
                                 sortMode = sortMode,
-                                tint = if (sortMode == PhotoSortMode.DATE_DESC) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 cutoutColor = MaterialTheme.colorScheme.surfaceContainerLow
                             )
                         }
@@ -564,8 +560,8 @@ private fun SortModeBadgeIcon(
         val outerStrokePx = 2.dp.toPx()
         val innerStrokePx = 1.65.dp.toPx()
         val outerStroke = Stroke(width = outerStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val frameLeft = 2.5.dp.toPx()
-        val frameTop = 3.dp.toPx()
+        val frameLeft = 3.dp.toPx()
+        val frameTop = 4.dp.toPx()
         val frameSize = 16.dp.toPx()
         val frameRight = frameLeft + frameSize
         val frameBottom = frameTop + frameSize
@@ -581,8 +577,8 @@ private fun SortModeBadgeIcon(
 
         when (sortMode) {
             PhotoSortMode.DATE_DESC, PhotoSortMode.DATE_ASC -> {
-                val pinTop = 1.3.dp.toPx()
-                val pinBottom = 4.5.dp.toPx()
+                val pinTop = 2.dp.toPx()
+                val pinBottom = 5.2.dp.toPx()
                 val leftPinX = frameLeft + 4.dp.toPx()
                 val rightPinX = frameRight - 4.dp.toPx()
                 drawLine(
@@ -690,10 +686,10 @@ private fun SortModeBadgeIcon(
             }
         }
 
-        val triLeft = 14.dp.toPx()
-        val triTop = 13.5.dp.toPx()
-        val triWidth = 8.5.dp.toPx()
-        val triHeight = 8.5.dp.toPx()
+        val triLeft = 14.5.dp.toPx()
+        val triTop = 14.dp.toPx()
+        val triWidth = 8.dp.toPx()
+        val triHeight = 8.dp.toPx()
         val triRight = triLeft + triWidth
         val triBottom = triTop + triHeight
         val halo = 1.7.dp.toPx()
