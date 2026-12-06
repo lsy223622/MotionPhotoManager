@@ -2,7 +2,6 @@ package com.lsy223622.motionphotomanager.ui.screen
 
 import android.app.Activity
 import android.media.MediaPlayer
-import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.Surface
 import androidx.activity.compose.BackHandler
@@ -893,20 +892,31 @@ internal fun MotionPhotoPreviewScreen(
                         }
                     }
                     .pointerInput(isActivePage, pageVideoPath) {
-                        var suppressNextTap = false
-                        var lastPressPlayEndedAtMs = 0L
+                        var suppressedPressOffset: Offset? = null
+                        fun handleSingleTap() {
+                            if (phase == PreviewPhase.Settled && !isDraggingToDismiss) {
+                                when {
+                                    currentIsAllPhotosStripExpanded -> isAllPhotosStripExpanded = false
+                                    currentIsDetailsOpen -> currentOnSetDetailsExpanded(false)
+                                    else -> currentOnToggleImmersive()
+                                }
+                            }
+                        }
                         detectTapGestures(
-                            onTap = {
-                                val withinPressGrace = SystemClock.uptimeMillis() - lastPressPlayEndedAtMs <= 450L
-                                if (!suppressNextTap && !withinPressGrace && phase == PreviewPhase.Settled && !isDraggingToDismiss) {
-                                    when {
-                                        currentIsAllPhotosStripExpanded -> isAllPhotosStripExpanded = false
-                                        currentIsDetailsOpen -> currentOnSetDetailsExpanded(false)
-                                        else -> currentOnToggleImmersive()
-                                    }
+                            onTap = { tapOffset ->
+                                if (tapOffset == suppressedPressOffset) {
+                                    suppressedPressOffset = null
+                                } else {
+                                    suppressedPressOffset = null
+                                    handleSingleTap()
                                 }
                             },
                             onDoubleTap = { tapOffset ->
+                                if (suppressedPressOffset != null) {
+                                    suppressedPressOffset = null
+                                    handleSingleTap()
+                                    return@detectTapGestures
+                                }
                                 coroutineScope.launch {
                                     val zoomSpring = spring<Float>(
                                         dampingRatio = Spring.DampingRatioNoBouncy,
@@ -949,22 +959,20 @@ internal fun MotionPhotoPreviewScreen(
                                     }
                                 }
                             },
-                            onPress = {
-                                suppressNextTap = false
+                            onPress = { pressOffset ->
                                 if (isActivePage && (pageVideoPath != null || isLoading)) {
                                     val releasedBeforeThreshold = withTimeoutOrNull(180L) {
                                         tryAwaitRelease()
                                     } != null
 
                                     if (!releasedBeforeThreshold && !isDraggingToDismiss) {
-                                        suppressNextTap = true
+                                        suppressedPressOffset = pressOffset
                                         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                         try {
                                             pressPlay = true
                                             tryAwaitRelease()
                                         } finally {
                                             pressPlay = false
-                                            lastPressPlayEndedAtMs = SystemClock.uptimeMillis()
                                         }
                                     }
                                 }
