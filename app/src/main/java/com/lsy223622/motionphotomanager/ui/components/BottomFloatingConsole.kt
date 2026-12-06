@@ -172,6 +172,7 @@ fun BottomFloatingConsole(
     val isInPreview = previewPhotoId != null
     val effectiveDetailsProgress = if (isInPreview) detailsProgressInPreview.coerceIn(0f, 1f) else 0f
     val isDetailsVisible = effectiveDetailsProgress > 0.005f
+    val isZeroSelectionDetails = isInPreview && !showExpandedConsole && isDetailsVisible
     val isHiddenInPreview = isInPreview && ((!showExpandedConsole && !isDetailsVisible) || isImmersiveInPreview)
     val isFilmstripMode = isInPreview && (showExpandedConsole || isDetailsVisible)
     val density = LocalDensity.current
@@ -228,7 +229,6 @@ fun BottomFloatingConsole(
         animationSpec = morphSpringDp,
         label = "ConsoleBaseCornerRadius"
     )
-    val resolvedTopCorner = lerp(baseCornerRadius, 20.dp, effectiveDetailsProgress)
     val consoleElevation by animateDpAsState(
         targetValue = if (isFilmstripMode) 0.dp else 8.dp,
         animationSpec = morphSpringDp,
@@ -239,7 +239,16 @@ fun BottomFloatingConsole(
         animationSpec = tween(durationMillis = 220),
         label = "ConsoleSurfaceColor"
     )
-    val resolvedSurfaceColor = lerp(baseSurfaceColor, Color(0xFF161618), effectiveDetailsProgress)
+    val resolvedOuterHorizontalPadding = if (isZeroSelectionDetails) 0.dp else outerHorizontalPadding
+    val resolvedOuterBottomPadding = if (isZeroSelectionDetails) 0.dp else outerBottomPadding
+    val resolvedConsoleElevation = if (isZeroSelectionDetails) 0.dp else consoleElevation
+    val resolvedTopCorner = if (isZeroSelectionDetails) 20.dp else lerp(baseCornerRadius, 20.dp, effectiveDetailsProgress)
+    val resolvedBottomCorner = if (isZeroSelectionDetails) 0.dp else baseCornerRadius
+    val resolvedSurfaceColor = if (isZeroSelectionDetails) {
+        Color(0xFF161618)
+    } else {
+        lerp(baseSurfaceColor, Color(0xFF161618), effectiveDetailsProgress)
+    }
     val baseConsoleHeight by animateDpAsState(
         targetValue = when {
             isInPreview && showExpandedConsole -> 68.dp + navBarBottom
@@ -279,6 +288,7 @@ fun BottomFloatingConsole(
         animationSpec = tween(durationMillis = 160),
         label = "BottomActionRowAlpha"
     )
+    val resolvedBottomActionRowAlpha = if (isZeroSelectionDetails) 0f else bottomActionRowAlpha
     val bottomActionRowTranslationY by animateDpAsState(
         targetValue = if (isFilmstripMode) 72.dp else 0.dp,
         animationSpec = morphSpringDp,
@@ -489,9 +499,9 @@ fun BottomFloatingConsole(
         modifier = modifier
             .fillMaxWidth()
             .padding(
-                start = outerHorizontalPadding,
-                end = outerHorizontalPadding,
-                bottom = outerBottomPadding
+                start = resolvedOuterHorizontalPadding,
+                end = resolvedOuterHorizontalPadding,
+                bottom = resolvedOuterBottomPadding
             )
             .height(resolvedConsoleHeight)
             .onGloballyPositioned { surfaceCoords = it }
@@ -555,15 +565,15 @@ fun BottomFloatingConsole(
             RoundedCornerShape(
                 topStart = resolvedTopCorner,
                 topEnd = resolvedTopCorner,
-                bottomEnd = baseCornerRadius,
-                bottomStart = baseCornerRadius
+                bottomEnd = resolvedBottomCorner,
+                bottomStart = resolvedBottomCorner
             )
         } else {
-            ContinuousRoundedRectangle(baseCornerRadius)
+            ContinuousRoundedRectangle(resolvedBottomCorner)
         },
         color = resolvedSurfaceColor,
-        tonalElevation = consoleElevation,
-        shadowElevation = consoleElevation
+        tonalElevation = resolvedConsoleElevation,
+        shadowElevation = resolvedConsoleElevation
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             AnimatedVisibility(
@@ -880,7 +890,7 @@ fun BottomFloatingConsole(
                     .height(86.dp)
                     .graphicsLayer {
                         translationY = bottomActionRowTranslationY.toPx()
-                        alpha = bottomActionRowAlpha
+                        alpha = resolvedBottomActionRowAlpha
                     }
                     .background(
                         brush = Brush.verticalGradient(
@@ -900,7 +910,7 @@ fun BottomFloatingConsole(
                     .fillMaxWidth()
                     .graphicsLayer {
                         translationY = bottomActionRowTranslationY.toPx()
-                        alpha = bottomActionRowAlpha
+                        alpha = resolvedBottomActionRowAlpha
                     }
                     .padding(start = 16.dp, top = 6.dp, end = 16.dp, bottom = bottomActionPadding),
                 horizontalArrangement = Arrangement.SpaceBetween,

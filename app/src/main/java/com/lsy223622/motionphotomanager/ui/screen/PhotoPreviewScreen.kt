@@ -2,6 +2,7 @@ package com.lsy223622.motionphotomanager.ui.screen
 
 import android.app.Activity
 import android.media.MediaPlayer
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.Surface
 import androidx.activity.compose.BackHandler
@@ -893,9 +894,11 @@ internal fun MotionPhotoPreviewScreen(
                     }
                     .pointerInput(isActivePage, pageVideoPath) {
                         var suppressNextTap = false
+                        var lastPressPlayEndedAtMs = 0L
                         detectTapGestures(
                             onTap = {
-                                if (!suppressNextTap && phase == PreviewPhase.Settled && !isDraggingToDismiss) {
+                                val withinPressGrace = SystemClock.uptimeMillis() - lastPressPlayEndedAtMs <= 450L
+                                if (!suppressNextTap && !withinPressGrace && phase == PreviewPhase.Settled && !isDraggingToDismiss) {
                                     when {
                                         currentIsAllPhotosStripExpanded -> isAllPhotosStripExpanded = false
                                         currentIsDetailsOpen -> currentOnSetDetailsExpanded(false)
@@ -961,6 +964,7 @@ internal fun MotionPhotoPreviewScreen(
                                             tryAwaitRelease()
                                         } finally {
                                             pressPlay = false
+                                            lastPressPlayEndedAtMs = SystemClock.uptimeMillis()
                                         }
                                     }
                                 }
