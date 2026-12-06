@@ -44,10 +44,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.outlined.CalendarToday
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -73,8 +69,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -556,61 +558,175 @@ private fun SortModeBadgeIcon(
     cutoutColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val baseIcon = when (sortMode) {
-        PhotoSortMode.DATE_DESC, PhotoSortMode.DATE_ASC -> Icons.Outlined.CalendarToday
-        PhotoSortMode.VIDEO_SIZE_DESC -> Icons.Outlined.Videocam
-        PhotoSortMode.PHOTO_SIZE_DESC -> Icons.Outlined.Image
-        PhotoSortMode.FILE_SIZE_DESC -> Icons.Outlined.Description
-    }
     val isAscending = sortMode == PhotoSortMode.DATE_ASC
 
-    Box(modifier = modifier.size(24.dp)) {
-        Icon(
-            imageVector = baseIcon,
-            contentDescription = stringResource(R.string.sort_photos),
-            tint = tint,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(start = 1.dp, top = 1.dp)
-                .size(19.dp)
+    Canvas(modifier = modifier.size(24.dp)) {
+        val outerStrokePx = 2.dp.toPx()
+        val innerStrokePx = 1.65.dp.toPx()
+        val outerStroke = Stroke(width = outerStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val frameLeft = 2.5.dp.toPx()
+        val frameTop = 3.dp.toPx()
+        val frameSize = 16.dp.toPx()
+        val frameRight = frameLeft + frameSize
+        val frameBottom = frameTop + frameSize
+        val corner = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(frameLeft, frameTop),
+            size = Size(frameSize, frameSize),
+            cornerRadius = corner,
+            style = outerStroke
         )
 
-        Canvas(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .size(width = 10.dp, height = 8.dp)
-        ) {
-            val w = size.width
-            val h = size.height
-            val pad = w * 0.14f
-            val cutoutPath = Path().apply {
-                if (isAscending) {
-                    moveTo(w / 2f, 0f)
-                    lineTo(w, h)
-                    lineTo(0f, h)
-                } else {
-                    moveTo(0f, 0f)
-                    lineTo(w, 0f)
-                    lineTo(w / 2f, h)
-                }
-                close()
+        when (sortMode) {
+            PhotoSortMode.DATE_DESC, PhotoSortMode.DATE_ASC -> {
+                val pinTop = 1.3.dp.toPx()
+                val pinBottom = 4.5.dp.toPx()
+                val leftPinX = frameLeft + 4.dp.toPx()
+                val rightPinX = frameRight - 4.dp.toPx()
+                drawLine(
+                    color = tint,
+                    start = Offset(leftPinX, pinTop),
+                    end = Offset(leftPinX, pinBottom),
+                    strokeWidth = outerStrokePx,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(rightPinX, pinTop),
+                    end = Offset(rightPinX, pinBottom),
+                    strokeWidth = outerStrokePx,
+                    cap = StrokeCap.Round
+                )
+                val headerY = frameTop + 4.8.dp.toPx()
+                drawLine(
+                    color = tint,
+                    start = Offset(frameLeft, headerY),
+                    end = Offset(frameRight, headerY),
+                    strokeWidth = innerStrokePx
+                )
             }
-            drawPath(cutoutPath, color = cutoutColor)
 
-            val innerPath = Path().apply {
-                if (isAscending) {
-                    moveTo(w / 2f, pad)
-                    lineTo(w - pad, h - pad * 0.5f)
-                    lineTo(pad, h - pad * 0.5f)
-                } else {
-                    moveTo(pad, pad * 0.5f)
-                    lineTo(w - pad, pad * 0.5f)
-                    lineTo(w / 2f, h - pad)
+            PhotoSortMode.VIDEO_SIZE_DESC -> {
+                val leftRailX = frameLeft + 3.6.dp.toPx()
+                val rightRailX = frameRight - 3.6.dp.toPx()
+                drawLine(
+                    color = tint,
+                    start = Offset(leftRailX, frameTop),
+                    end = Offset(leftRailX, frameBottom),
+                    strokeWidth = innerStrokePx
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(rightRailX, frameTop),
+                    end = Offset(rightRailX, frameBottom),
+                    strokeWidth = innerStrokePx
+                )
+                val midY = frameTop + frameSize / 2f
+                val stepY = 4.dp.toPx()
+                listOf(midY - stepY, midY, midY + stepY).forEachIndexed { idx, y ->
+                    drawLine(
+                        color = tint,
+                        start = Offset(frameLeft, y),
+                        end = Offset(leftRailX, y),
+                        strokeWidth = innerStrokePx
+                    )
+                    drawLine(
+                        color = tint,
+                        start = Offset(rightRailX, y),
+                        end = Offset(frameRight, y),
+                        strokeWidth = innerStrokePx
+                    )
+                    if (idx == 1) {
+                        drawLine(
+                            color = tint,
+                            start = Offset(leftRailX, y),
+                            end = Offset(rightRailX, y),
+                            strokeWidth = innerStrokePx
+                        )
+                    }
                 }
-                close()
             }
-            drawPath(innerPath, color = tint)
+
+            PhotoSortMode.PHOTO_SIZE_DESC -> {
+                drawCircle(
+                    color = tint,
+                    radius = 1.35.dp.toPx(),
+                    center = Offset(frameLeft + 4.5.dp.toPx(), frameTop + 4.8.dp.toPx())
+                )
+                val mountainPath = Path().apply {
+                    moveTo(frameLeft + 1.4.dp.toPx(), frameBottom - 2.2.dp.toPx())
+                    lineTo(frameLeft + 5.6.dp.toPx(), frameBottom - 6.8.dp.toPx())
+                    lineTo(frameLeft + 9.2.dp.toPx(), frameBottom - 3.6.dp.toPx())
+                    lineTo(frameLeft + 11.8.dp.toPx(), frameBottom - 5.8.dp.toPx())
+                    lineTo(frameRight - 1.4.dp.toPx(), frameBottom - 2.2.dp.toPx())
+                }
+                drawPath(
+                    path = mountainPath,
+                    color = tint,
+                    style = Stroke(width = innerStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
+
+            PhotoSortMode.FILE_SIZE_DESC -> {
+                val lineStartX = frameLeft + 3.4.dp.toPx()
+                val lineEndX = frameRight - 3.4.dp.toPx()
+                val shortEndX = frameRight - 5.8.dp.toPx()
+                val lineYs = listOf(
+                    frameTop + 4.6.dp.toPx(),
+                    frameTop + 8.dp.toPx(),
+                    frameTop + 11.4.dp.toPx()
+                )
+                lineYs.forEachIndexed { idx, y ->
+                    drawLine(
+                        color = tint,
+                        start = Offset(lineStartX, y),
+                        end = Offset(if (idx == 2) shortEndX else lineEndX, y),
+                        strokeWidth = innerStrokePx,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
         }
+
+        val triLeft = 14.dp.toPx()
+        val triTop = 13.5.dp.toPx()
+        val triWidth = 8.5.dp.toPx()
+        val triHeight = 8.5.dp.toPx()
+        val triRight = triLeft + triWidth
+        val triBottom = triTop + triHeight
+        val halo = 1.7.dp.toPx()
+
+        val cutoutPath = Path().apply {
+            if (isAscending) {
+                moveTo(triLeft + triWidth / 2f, triTop - halo * 1.15f)
+                lineTo(triRight + halo, triBottom + halo * 0.7f)
+                lineTo(triLeft - halo, triBottom + halo * 0.7f)
+            } else {
+                moveTo(triLeft - halo, triTop - halo * 0.7f)
+                lineTo(triRight + halo, triTop - halo * 0.7f)
+                moveTo(triLeft - halo, triTop - halo * 0.7f)
+                lineTo(triRight + halo, triTop - halo * 0.7f)
+                lineTo(triLeft + triWidth / 2f, triBottom + halo * 1.15f)
+            }
+            close()
+        }
+        drawPath(cutoutPath, color = cutoutColor)
+
+        val triPath = Path().apply {
+            if (isAscending) {
+                moveTo(triLeft + triWidth / 2f, triTop)
+                lineTo(triRight, triBottom)
+                lineTo(triLeft, triBottom)
+            } else {
+                moveTo(triLeft, triTop)
+                lineTo(triRight, triTop)
+                lineTo(triLeft + triWidth / 2f, triBottom)
+            }
+            close()
+        }
+        drawPath(triPath, color = tint)
     }
 }
 
