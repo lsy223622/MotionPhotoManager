@@ -75,6 +75,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -179,7 +180,8 @@ fun BottomFloatingConsole(
     var surfaceCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val currentOnDragDetails by rememberUpdatedState(onDragDetails)
     val currentOnSettleDetails by rememberUpdatedState(onSettleDetails)
-    val detailsContentHeight = 316.dp
+    val extraDetailsCache = remember { mutableStateMapOf<Long, PhotoExtraDetails>() }
+    val detailsContentHeight = 336.dp
     val detailsExtraHeight = detailsContentHeight + if (showExpandedConsole) 0.dp else navBarBottom
     val targetExpandedDetailsHeightPx = with(density) {
         ((if (showExpandedConsole) 68.dp else 0.dp) + detailsContentHeight + navBarBottom).roundToPx()
@@ -861,6 +863,7 @@ fun BottomFloatingConsole(
                         PhotoDetailsContent(
                             photo = photo,
                             previewVideoPath = uiState.previewVideoPath,
+                            extraDetailsCache = extraDetailsCache,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
@@ -1094,17 +1097,22 @@ private data class PhotoExtraDetails(
 private fun PhotoDetailsContent(
     photo: MotionPhoto,
     previewVideoPath: String?,
+    extraDetailsCache: MutableMap<Long, PhotoExtraDetails>,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val dateFormatPattern = stringResource(R.string.detail_date_format)
     val unknownText = stringResource(R.string.detail_unknown)
-    var extraDetails by remember(photo.id) { mutableStateOf(PhotoExtraDetails()) }
+    val extraDetails = extraDetailsCache[photo.id] ?: PhotoExtraDetails()
     var showOpenMapDialog by remember(photo.id) { mutableStateOf(false) }
 
     LaunchedEffect(photo.id, previewVideoPath) {
+        val cached = extraDetailsCache[photo.id]
+        if (cached != null && (cached.videoDurationMs != null || previewVideoPath == null)) {
+            return@LaunchedEffect
+        }
         val loaded = withContext(Dispatchers.IO) {
-            val durationMs = previewVideoPath?.let { path ->
+            val durationMs = cached?.videoDurationMs ?: previewVideoPath?.let { path ->
                 val retriever = MediaMetadataRetriever()
                 try {
                     retriever.setDataSource(path)
@@ -1114,6 +1122,10 @@ private fun PhotoDetailsContent(
                 } finally {
                     runCatching { retriever.release() }
                 }
+            }
+
+            if (cached != null) {
+                return@withContext cached.copy(videoDurationMs = durationMs)
             }
 
             var deviceName: String? = null
@@ -1205,7 +1217,7 @@ private fun PhotoDetailsContent(
                 locationName = locationName
             )
         }
-        extraDetails = loaded
+        extraDetailsCache[photo.id] = loaded
     }
 
     val formattedDate = remember(photo.id, photo.dateTaken, photo.dateModified, dateFormatPattern) {
@@ -1232,9 +1244,9 @@ private fun PhotoDetailsContent(
     }
     val durationText = extraDetails.videoDurationMs?.takeIf { it > 0L }?.let { ms ->
         stringResource(R.string.detail_video_duration_seconds, ms / 1000.0)
-    }
+    }.orEmpty()
     val coordinatesText = if (extraDetails.latitude != null && extraDetails.longitude != null) {
-        formatCoordinates(extraDetails.latitude!!, extraDetails.longitude!!)
+        formatCoordinates(extraDetails.latitude, extraDetails.longitude)
     } else {
         null
     }
@@ -1283,38 +1295,55 @@ private fun PhotoDetailsContent(
             modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            if (durationText != null) {
-                DetailMetadataRow(
-                    label = stringResource(R.string.detail_video_duration),
-                    value = durationText
+            DetailMetadataRow(
+                label = stringResource(R.string.detail_file_name),
+                value = photo.name,
+                maxLines = 2
+            )
+            DetailMetadataRow(
+                label = stringResource(R.string.detail_date_taken),
+                value = formattedDate
+            )
+            DetailMetadataRow(
+                label = stringResource(R.string.detail_resolution),
+                value = resolutionText
+            )
+            DetailMetadataRow(
+                label = stringResource(R.string.detail_video_duration),
+                value = durationText
+            )
+            DetailMetadataRow(
+                label = stringResource(R.string.detail_camera_device),
+                value = extraDetails.deviceName.orEmpty()
+            )
+            DetailMetadataRow(
+                label = stringResource(R.string.detail_camera_params),
+                value = extraDetails.cameraParams.orEmpty()
+            )
+            DetailMetadataRow(
+                label = stringResource(R.string.detail_storage_path),
+                value = locationText
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (shootLocationDisplay != null) {
+                            Modifier.clickable { showOpenMapDialog = true }
+                        } else {
+                            Modifier
+                        }
+                    ),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.detail_shoot_location),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.58f),
+                    modifier = Modifier.padding(end = 12.dp)
                 )
-            }
-            extraDetails.deviceName?.let { device ->
-                DetailMetadataRow(
-                    label = stringResource(R.string.detail_camera_device),
-                    value = device
-                )
-            }
-            extraDetails.cameraParams?.let { params ->
-                DetailMetadataRow(
-                    label = stringResource(R.string.detail_camera_params),
-                    value = params
-                )
-            }
-            if (shootLocationDisplay != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showOpenMapDialog = true },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.detail_shoot_location),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.58f),
-                        modifier = Modifier.padding(end = 12.dp)
-                    )
+                if (shootLocationDisplay != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1334,31 +1363,19 @@ private fun PhotoDetailsContent(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                } else {
+                    Text(
+                        text = "",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
-            DetailMetadataRow(
-                label = stringResource(R.string.detail_file_name),
-                value = photo.name,
-                maxLines = 2
-            )
-            DetailMetadataRow(
-                label = stringResource(R.string.detail_date_taken),
-                value = formattedDate
-            )
-            DetailMetadataRow(
-                label = stringResource(R.string.detail_resolution),
-                value = resolutionText
-            )
-            DetailMetadataRow(
-                label = stringResource(R.string.detail_storage_path),
-                value = locationText
-            )
         }
     }
 
     if (showOpenMapDialog && extraDetails.latitude != null && extraDetails.longitude != null) {
-        val lat = extraDetails.latitude!!
-        val lng = extraDetails.longitude!!
+        val lat = extraDetails.latitude
+        val lng = extraDetails.longitude
         val dialogMessage = buildString {
             extraDetails.locationName?.let {
                 append(it)
