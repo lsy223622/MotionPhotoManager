@@ -41,6 +41,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -116,6 +117,7 @@ internal fun MotionPhotoGrid(
     topContentPadding: Dp = 0.dp,
     bottomContentPadding: Dp = 8.dp,
     backdropLayer: GraphicsLayer? = null,
+    pinnedDateHeaderState: PinnedDateHeaderState? = null,
     modifier: Modifier = Modifier
 ) {
     val dateFormat = stringResource(R.string.date_group_title_format)
@@ -266,7 +268,7 @@ internal fun MotionPhotoGrid(
     }
 
     val topCutoffPx = with(density) { topContentPadding.roundToPx() }
-    val activeStickyOverlay by remember(stickyHeaderEntries, topCutoffPx, stickyHeaderHeightPx) {
+    val activeStickyOverlayState = remember(stickyHeaderEntries, topCutoffPx, stickyHeaderHeightPx) {
         derivedStateOf {
             if (stickyHeaderEntries.isEmpty()) return@derivedStateOf null
             val layoutInfo = scrollState.layoutInfo
@@ -300,11 +302,24 @@ internal fun MotionPhotoGrid(
                 }
             }
 
-            ActiveStickyOverlay(entry = activeEntry, pushOffsetY = pushOffsetY)
+            ActiveStickyOverlay(
+                entry = activeEntry,
+                heightPx = stickyHeaderHeightPx,
+                pushOffsetY = pushOffsetY
+            )
+        }
+    }
+    val activeStickyOverlay by activeStickyOverlayState
+
+    DisposableEffect(pinnedDateHeaderState, activeStickyOverlayState) {
+        pinnedDateHeaderState?.activeOverlayProvider = { activeStickyOverlayState.value }
+        onDispose {
+            pinnedDateHeaderState?.activeOverlayProvider = { null }
         }
     }
 
     val pullToRefreshState = rememberPullToRefreshState()
+    val surfaceColor = MaterialTheme.colorScheme.surface
     val backdropInvalidationKey = {
         scrollState.firstVisibleItemIndex * 10_000 +
             scrollState.firstVisibleItemScrollOffset +
@@ -316,11 +331,15 @@ internal fun MotionPhotoGrid(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surface)
+                .background(surfaceColor)
                 .drawWithContent {
                     backdropInvalidationKey()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null) {
                         backdropLayer.record {
+                            // Opaque surface fill ensures every pixel in backdropLayer has alpha=1.0
+                            // so RenderEffect blur blurs photo edges, gaps, and thin text uniformly
+                            // without any sharp background content bleeding through transparent gaps.
+                            drawRect(surfaceColor)
                             this@drawWithContent.drawContent()
                         }
                     }
@@ -537,53 +556,6 @@ internal fun MotionPhotoGrid(
         }
         } // End recorded grid backdrop container
 
-        // Frosted-glass sticky DateGroupHeader pinned right below HomeTopBar
-        activeStickyOverlay?.let { overlay ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(top = topContentPadding)
-                    .clipToBounds()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .offset { IntOffset(0, overlay.pushOffsetY) }
-                        .clickable(
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                            indication = null,
-                            onClick = {}
-                        )
-                ) {
-                    FrostedBackdrop(
-                        backdropLayer = backdropLayer,
-                        shape = RectangleShape,
-                        overlayColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.68f),
-                        fallbackOverlayColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                        blurRadius = 24.dp,
-                        invalidationKey = backdropInvalidationKey,
-                        modifier = Modifier.matchParentSize()
-                    )
-                    DateGroupHeader(
-                        title = overlay.entry.title,
-                        count = overlay.entry.count,
-                        state = overlay.entry.state,
-                        onToggle = {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            onToggleDaySelection(overlay.entry.photoIds)
-                        },
-                        modifier = Modifier
-                            .padding(horizontal = 8.dp)
-                            .onGloballyPositioned {
-                                stickyHeaderHeightPx = it.size.height
-                                boundsRegistry.updateStickyHeaderHeight(it.size.height.toFloat())
-                            }
-                    )
-                }
-            }
-        }
-
         if (itemLabels.size > 12) {
             GridFastScroller(
                 scrollState = scrollState,
@@ -596,7 +568,12 @@ internal fun MotionPhotoGrid(
     }
 }
 
-private data class StickyHeaderEntry(
+@Stable
+internal class PinnedDateHeaderState {
+    var activeOverlayProvider by mutableStateOf<() -> ActiveStickyOverlay?>({ null })
+}
+
+internal data class StickyHeaderEntry(
     val lazyIndex: Int,
     val title: String,
     val count: Int,
@@ -604,13 +581,14 @@ private data class StickyHeaderEntry(
     val state: CircleCheckState
 )
 
-private data class ActiveStickyOverlay(
+internal data class ActiveStickyOverlay(
     val entry: StickyHeaderEntry,
+    val heightPx: Int,
     val pushOffsetY: Int
 )
 
 @Composable
-private fun DateGroupHeader(
+internal fun DateGroupHeader(
     title: String,
     count: Int,
     state: CircleCheckState,

@@ -538,6 +538,7 @@ internal fun MotionPhotoPreviewScreen(
                 .drawWithContent {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null) {
                         backdropLayer.record {
+                            drawRect(Color.Black)
                             this@drawWithContent.drawContent()
                         }
                     }

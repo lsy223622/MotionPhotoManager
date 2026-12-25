@@ -84,6 +84,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -131,11 +132,13 @@ import com.lsy223622.motionphotomanager.ui.components.BottomFloatingConsole
 import com.lsy223622.motionphotomanager.ui.components.FrostedBackdrop
 import com.lsy223622.motionphotomanager.ui.screen.ClosingPhotoFlight
 import com.lsy223622.motionphotomanager.ui.screen.ClosingPhotoOverlay
+import com.lsy223622.motionphotomanager.ui.screen.DateGroupHeader
 import com.lsy223622.motionphotomanager.ui.screen.FlightLiveState
 import com.lsy223622.motionphotomanager.ui.screen.GridThumbnailCornerRadius
 import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoGrid
 import com.lsy223622.motionphotomanager.ui.screen.MotionPhotoPreviewScreen
 import com.lsy223622.motionphotomanager.ui.screen.PhotoBoundsRegistry
+import com.lsy223622.motionphotomanager.ui.screen.PinnedDateHeaderState
 import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByFileSizeDesc
 import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByPhotoSizeDesc
 import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByTimestampAsc
@@ -245,6 +248,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val boundsRegistry = remember { PhotoBoundsRegistry() }
+                val pinnedDateHeaderState = remember { PinnedDateHeaderState() }
                 val homeBackdropLayer = rememberGraphicsLayer()
                 val previewBackdropLayer = rememberGraphicsLayer()
                 val gridScrollState = rememberLazyListState()
@@ -406,6 +410,7 @@ class MainActivity : ComponentActivity() {
                                 topContentPadding = homeTopBarHeightDp,
                                 bottomContentPadding = PhotoGridBottomClearance,
                                 backdropLayer = homeBackdropLayer,
+                                pinnedDateHeaderState = pinnedDateHeaderState,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -416,28 +421,76 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        HomeTopBar(
-                            photoCount = uiState.photos.size,
-                            isInitialScanLoading = uiState.isLoading && uiState.photos.isEmpty(),
-                            workMode = uiState.workMode,
-                            selectedMode = uiState.processingMode,
-                            sortMode = uiState.sortMode,
-                            deleteOriginalAfterProcessing = uiState.deleteOriginalAfterProcessing,
-                            backdropLayer = homeBackdropLayer,
-                            backdropInvalidationKey = homeBackdropInvalidationKey,
-                            onWorkModeSelected = { viewModel.setWorkMode(it) },
-                            onModeSelected = { viewModel.setProcessingMode(it) },
-                            onSortModeSelected = { viewModel.setSortMode(it) },
-                            onDeleteOriginalChanged = {
-                                viewModel.setDeleteOriginalAfterProcessing(it)
-                            },
+                        // Unified frosted-glass container covering BOTH HomeTopBar and the pinned
+                        // DateGroupHeader as one seamless blur surface (zero seam between them).
+                        val pinnedOverlay = pinnedDateHeaderState.activeOverlayProvider()
+                        Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .onSizeChanged { size ->
-                                    homeTopBarHeightPx = size.height
-                                    boundsRegistry.updateTopBarHeight(size.height.toFloat())
+                                .fillMaxWidth()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {}
+                                )
+                        ) {
+                            FrostedBackdrop(
+                                backdropLayer = homeBackdropLayer,
+                                shape = RectangleShape,
+                                overlayColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.62f),
+                                fallbackOverlayColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
+                                blurRadius = 26.dp,
+                                invalidationKey = homeBackdropInvalidationKey,
+                                modifier = Modifier.matchParentSize()
+                            )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                HomeTopBar(
+                                    photoCount = uiState.photos.size,
+                                    isInitialScanLoading = uiState.isLoading && uiState.photos.isEmpty(),
+                                    workMode = uiState.workMode,
+                                    selectedMode = uiState.processingMode,
+                                    sortMode = uiState.sortMode,
+                                    deleteOriginalAfterProcessing = uiState.deleteOriginalAfterProcessing,
+                                    onWorkModeSelected = { viewModel.setWorkMode(it) },
+                                    onModeSelected = { viewModel.setProcessingMode(it) },
+                                    onSortModeSelected = { viewModel.setSortMode(it) },
+                                    onDeleteOriginalChanged = {
+                                        viewModel.setDeleteOriginalAfterProcessing(it)
+                                    },
+                                    modifier = Modifier.onSizeChanged { size ->
+                                        homeTopBarHeightPx = size.height
+                                        boundsRegistry.updateTopBarHeight(size.height.toFloat())
+                                    }
+                                )
+
+                                if (pinnedOverlay != null && pinnedOverlay.heightPx > 0) {
+                                    val visibleStickyHeightPx = (pinnedOverlay.heightPx + pinnedOverlay.pushOffsetY)
+                                        .coerceAtLeast(0)
+                                    if (visibleStickyHeightPx > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(with(density) { visibleStickyHeightPx.toDp() })
+                                                .clipToBounds()
+                                        ) {
+                                            DateGroupHeader(
+                                                title = pinnedOverlay.entry.title,
+                                                count = pinnedOverlay.entry.count,
+                                                state = pinnedOverlay.entry.state,
+                                                onToggle = {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                    viewModel.toggleSelectionForIds(pinnedOverlay.entry.photoIds)
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .offset { IntOffset(0, pinnedOverlay.pushOffsetY) }
+                                                    .padding(horizontal = 8.dp)
+                                            )
+                                        }
+                                    }
                                 }
-                        )
+                            }
+                        }
                     }
 
                     if (uiState.isProcessing) {
@@ -531,8 +584,6 @@ private fun HomeTopBar(
     selectedMode: MotionPhotoProcessingMode,
     sortMode: PhotoSortMode,
     deleteOriginalAfterProcessing: Boolean,
-    backdropLayer: GraphicsLayer?,
-    backdropInvalidationKey: () -> Int = { 0 },
     onWorkModeSelected: (MotionPhotoWorkMode) -> Unit,
     onModeSelected: (MotionPhotoProcessingMode) -> Unit,
     onSortModeSelected: (PhotoSortMode) -> Unit,
@@ -548,30 +599,12 @@ private fun HomeTopBar(
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull().orEmpty()
     }
-    Box(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            )
+            .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
+            .padding(start = 20.dp, top = 6.dp, end = 12.dp, bottom = 10.dp)
     ) {
-        FrostedBackdrop(
-            backdropLayer = backdropLayer,
-            shape = RectangleShape,
-            overlayColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.68f),
-            fallbackOverlayColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
-            blurRadius = 24.dp,
-            invalidationKey = backdropInvalidationKey,
-            modifier = Modifier.matchParentSize()
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
-                .padding(start = 20.dp, top = 6.dp, end = 12.dp, bottom = 10.dp)
-        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -805,7 +838,6 @@ private fun HomeTopBar(
                 onModeSelected = onModeSelected,
                 onDeleteOriginalChanged = onDeleteOriginalChanged
             )
-        }
     }
 }
 
