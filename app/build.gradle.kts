@@ -11,12 +11,34 @@ android {
         applicationId = "com.lsy223622.motionphotomanager"
         minSdk = 29
         targetSdk = 36
-        versionCode = 9
-        versionName = "3.0.1"
+        versionCode = 10
+        versionName = "4.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters.add("arm64-v8a")
+        }
+    }
+
+    androidResources {
+        localeFilters += listOf("en", "zh-rCN")
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/*.version",
+                "META-INF/androidx/**",
+                "META-INF/com.google.*/**",
+                "META-INF/kotlinx_*",
+                "META-INF/*.kotlin_module",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "DebugProbesKt.bin",
+                "kotlin/**",
+                "kotlin-tooling-metadata.json",
+                "okhttp3/internal/publicsuffix/**"
+            )
         }
     }
 
