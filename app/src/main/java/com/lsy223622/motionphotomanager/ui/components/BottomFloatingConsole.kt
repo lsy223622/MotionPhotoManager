@@ -343,7 +343,7 @@ fun BottomFloatingConsole(
     val highlightedPhotoId = if (uiState.isProcessing) uiState.currentProcessingPhotoId else null
     val selectionPhotoBytes = displayPhotos.sumOf { calculatePhotoBytes(it) }
     val selectionVideoBytes = displayPhotos.sumOf { calculateVideoBytes(it) }
-    val selectionOriginalBytes = displayPhotos.sumOf { it.size.coerceAtLeast(0L) }
+    val selectionOriginalBytes = displayPhotos.sumOf { it.totalAssetBytes }
     val selectionConvertedBytes = displayPhotos.sumOf { calculateConvertedBytes(it, uiState.processingMode) }
     val context = LocalContext.current
     val summaryLine1Text = if (uiState.processingMode == MotionPhotoProcessingMode.SPLIT_BOTH) {
@@ -1087,11 +1087,11 @@ private fun calculateConvertedBytes(
 }
 
 private fun calculatePhotoBytes(photo: MotionPhoto): Long {
-    return (photo.size - photo.videoOffset.coerceAtLeast(0L)).coerceAtLeast(0L)
+    return photo.effectivePhotoBytes
 }
 
 private fun calculateVideoBytes(photo: MotionPhoto): Long {
-    return photo.videoOffset.coerceAtLeast(0L)
+    return photo.effectiveVideoBytes
 }
 
 private data class PhotoExtraDetails(
@@ -1286,7 +1286,7 @@ private fun PhotoDetailsContent(
         ) {
             DetailSizeStatItem(
                 label = stringResource(R.string.detail_total_size),
-                value = formatDetailBytes(photo.size),
+                value = formatDetailBytes(photo.totalAssetBytes),
                 modifier = Modifier.weight(1f)
             )
             DetailSizeStatItem(

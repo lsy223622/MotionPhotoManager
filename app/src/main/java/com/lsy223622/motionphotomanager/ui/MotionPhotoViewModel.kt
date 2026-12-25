@@ -328,6 +328,7 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
                     val success = repository.processPhoto(photo, currentMode)
                     if (success) {
                         successfulUris.add(photo.uri)
+                        photo.companionVideoUri?.let { successfulUris.add(it) }
                         processedPhotoBytes += calculatePhotoBytes(photo)
                         processedVideoBytes += calculateVideoBytes(photo)
                         processedOriginalBytes += calculateOriginalBytes(photo)
@@ -449,23 +450,21 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
         deleteOriginalAfterProcessing: Boolean
     ): Long {
         if (!deleteOriginalAfterProcessing) return 0L
-        return when (mode) {
-            MotionPhotoProcessingMode.PHOTO_ONLY -> photo.videoOffset.coerceAtLeast(0L)
-            MotionPhotoProcessingMode.VIDEO_ONLY -> (photo.size - photo.videoOffset).coerceAtLeast(0L)
-            MotionPhotoProcessingMode.SPLIT_BOTH -> 0L
-        }
+        val original = calculateOriginalBytes(photo)
+        val converted = calculateConvertedBytes(photo, mode)
+        return (original - converted).coerceAtLeast(0L)
     }
 
     private fun calculateOriginalBytes(photo: MotionPhoto): Long {
-        return photo.size.coerceAtLeast(0L)
+        return photo.totalAssetBytes
     }
 
     private fun calculatePhotoBytes(photo: MotionPhoto): Long {
-        return (photo.size - photo.videoOffset.coerceAtLeast(0L)).coerceAtLeast(0L)
+        return photo.effectivePhotoBytes
     }
 
     private fun calculateVideoBytes(photo: MotionPhoto): Long {
-        return photo.videoOffset.coerceAtLeast(0L)
+        return photo.effectiveVideoBytes
     }
 
     private fun calculateConvertedBytes(

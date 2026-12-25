@@ -667,9 +667,9 @@ private fun GridFastScroller(
 
 private fun resolveSortMetricBytes(photo: MotionPhoto, sortMode: PhotoSortMode): Long {
     return when (sortMode) {
-        PhotoSortMode.VIDEO_SIZE_DESC -> photo.videoOffset.coerceAtLeast(0L)
-        PhotoSortMode.PHOTO_SIZE_DESC -> (photo.size - photo.videoOffset.coerceAtLeast(0L)).coerceAtLeast(0L)
-        PhotoSortMode.FILE_SIZE_DESC -> photo.size.coerceAtLeast(0L)
+        PhotoSortMode.VIDEO_SIZE_DESC -> photo.effectiveVideoBytes
+        PhotoSortMode.PHOTO_SIZE_DESC -> photo.effectivePhotoBytes
+        PhotoSortMode.FILE_SIZE_DESC -> photo.totalAssetBytes
         else -> 0L
     }
 }
@@ -729,21 +729,21 @@ internal fun sortPhotosByTimestampAsc(photos: List<MotionPhoto>): List<MotionPho
 
 internal fun sortPhotosByVideoSizeDesc(photos: List<MotionPhoto>): List<MotionPhoto> {
     return photos.sortedWith(
-        compareByDescending<MotionPhoto> { it.videoOffset.coerceAtLeast(0L) }
+        compareByDescending<MotionPhoto> { it.effectiveVideoBytes }
             .thenByDescending { resolvePhotoTimestamp(it) }
     )
 }
 
 internal fun sortPhotosByPhotoSizeDesc(photos: List<MotionPhoto>): List<MotionPhoto> {
     return photos.sortedWith(
-        compareByDescending<MotionPhoto> { (it.size - it.videoOffset.coerceAtLeast(0L)).coerceAtLeast(0L) }
+        compareByDescending<MotionPhoto> { it.effectivePhotoBytes }
             .thenByDescending { resolvePhotoTimestamp(it) }
     )
 }
 
 internal fun sortPhotosByFileSizeDesc(photos: List<MotionPhoto>): List<MotionPhoto> {
     return photos.sortedWith(
-        compareByDescending<MotionPhoto> { it.size.coerceAtLeast(0L) }
+        compareByDescending<MotionPhoto> { it.totalAssetBytes }
             .thenByDescending { resolvePhotoTimestamp(it) }
     )
 }

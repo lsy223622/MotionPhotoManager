@@ -151,8 +151,19 @@ class MainActivity : ComponentActivity() {
                 val permissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions()
                 ) { permissions ->
-                    val allGranted = permissions.entries.all { it.value }
-                    if (allGranted) {
+                    val hasImageAccess = when {
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                            permissions[Manifest.permission.READ_MEDIA_IMAGES] == true ||
+                                permissions[Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED] == true
+                        }
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                            permissions[Manifest.permission.READ_MEDIA_IMAGES] == true
+                        }
+                        else -> {
+                            permissions[Manifest.permission.READ_EXTERNAL_STORAGE] == true
+                        }
+                    }
+                    if (hasImageAccess) {
                         viewModel.loadPhotos()
                     } else {
                         Toast.makeText(context, R.string.permission_denied, Toast.LENGTH_LONG).show()
@@ -163,15 +174,32 @@ class MainActivity : ComponentActivity() {
                     val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                         arrayOf(
                             Manifest.permission.READ_MEDIA_IMAGES,
+                            Manifest.permission.READ_MEDIA_VIDEO,
                             Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
                             Manifest.permission.ACCESS_MEDIA_LOCATION
                         )
                     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.ACCESS_MEDIA_LOCATION)
+                        arrayOf(
+                            Manifest.permission.READ_MEDIA_IMAGES,
+                            Manifest.permission.READ_MEDIA_VIDEO,
+                            Manifest.permission.ACCESS_MEDIA_LOCATION
+                        )
                     } else {
                         arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.ACCESS_MEDIA_LOCATION)
                     }
 
+                    val hasImageAccess = when {
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+                        }
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+                        }
+                        else -> {
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                        }
+                    }
                     val allGranted = permissions.all {
                         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
                     }
@@ -179,6 +207,9 @@ class MainActivity : ComponentActivity() {
                     if (allGranted) {
                         viewModel.loadPhotos()
                     } else {
+                        if (hasImageAccess) {
+                            viewModel.loadPhotos()
+                        }
                         permissionLauncher.launch(permissions)
                     }
                 }
