@@ -26,7 +26,9 @@ data class XmpMotionMetadata(
     val isOplus: Boolean,
     val oplusVideoLength: Long?,
     val isVivo: Boolean,
-    val isXiaomi: Boolean
+    val isXiaomi: Boolean,
+    val meizuLivePhotoLength: Long? = null,
+    val meizuCoverTimeUs: Long? = null
 ) {
     val motionPhotoItem: XmpContainerItem?
         get() = items.firstOrNull {
@@ -41,7 +43,7 @@ data class XmpMotionMetadata(
         get() = items.firstOrNull { it.semantic.equals("Primary", ignoreCase = true) }
 
     val hasAnyMotionSignal: Boolean
-        get() = isMotionPhoto || isMicroVideo || (motionPhotoItem?.length ?: 0L) > 0L || (microVideoOffset ?: 0L) > 0L
+        get() = isMotionPhoto || isMicroVideo || (motionPhotoItem?.length ?: 0L) > 0L || (microVideoOffset ?: 0L) > 0L || (meizuLivePhotoLength ?: 0L) > 0L
 }
 
 object JpegStructureScanner {
@@ -230,16 +232,38 @@ object JpegStructureScanner {
         val isVivo = combined.contains("VMotionPhotoVersion") || combined.contains("VMotionPhotoSource")
         val isXiaomi = combined.contains("MiCamera:") || combined.contains("ns.xiaomi.com")
 
+        // Meizu legacy: LivePhoto="<originMs>_<movieLen>", optional LiveCover="<coverMs>"
+        var meizuLen: Long? = null
+        var meizuCoverUs: Long? = null
+        val meizuRaw = extractTagValue(combined, "LivePhoto")
+        if (meizuRaw != null) {
+            val parts = meizuRaw.split('_')
+            if (parts.size == 2) {
+                val originMs = parts[0].toLongOrNull()
+                val movieLen = parts[1].toLongOrNull()?.takeIf { it > 0L }
+                if (movieLen != null) {
+                    meizuLen = movieLen
+                    val liveCoverMs = extractTagValue(combined, "LiveCover")?.toLongOrNull()
+                    val chosenMs = liveCoverMs ?: originMs
+                    if (chosenMs != null && chosenMs >= 0L) {
+                        meizuCoverUs = chosenMs * 1000L
+                    }
+                }
+            }
+        }
+
         val meta = XmpMotionMetadata(
             isMotionPhoto = motionPhotoFlag == 1,
             isMicroVideo = microVideoFlag == 1,
             microVideoOffset = microVideoOffset,
-            presentationTimestampUs = pts,
+            presentationTimestampUs = pts ?: meizuCoverUs,
             items = items,
             isOplus = isOplus,
             oplusVideoLength = oplusVideoLen,
             isVivo = isVivo,
-            isXiaomi = isXiaomi
+            isXiaomi = isXiaomi,
+            meizuLivePhotoLength = meizuLen,
+            meizuCoverTimeUs = meizuCoverUs
         )
         return if (meta.hasAnyMotionSignal || items.isNotEmpty()) meta else null
     }

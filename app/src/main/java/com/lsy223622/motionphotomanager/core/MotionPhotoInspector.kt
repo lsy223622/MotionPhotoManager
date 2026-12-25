@@ -19,10 +19,12 @@ object MotionPhotoInspector {
         val header = JpegStructureScanner.scanHeaders(source, 0L) ?: return null
         val xmp = JpegStructureScanner.parseXmp(header.xmpBlocks)
         val sef = SamsungSefParser.parse(source, source.length)
+        val huaweiHonor = HuaweiHonorTrailerParser.parse(source)
 
         val hasXmpMotion = xmp?.hasAnyMotionSignal == true
         val hasSefMotion = sef?.findMotionPhotoData() != null
-        if (!hasXmpMotion && !hasSefMotion) {
+        val hasLiveTrailer = huaweiHonor != null
+        if (!hasXmpMotion && !hasSefMotion && !hasLiveTrailer) {
             return null
         }
 
@@ -116,6 +118,49 @@ object MotionPhotoInspector {
                         videoSpan = measured.first,
                         primaryHeaderEnd = header.sosOffset,
                         presentationTimestampUs = xmp.presentationTimestampUs
+                    )
+                }
+            }
+        }
+
+        // 3d. Huawei (40B) / Honor (60B) LIVE_ trailer path
+        if (huaweiHonor != null && huaweiHonor.videoStartOffset >= stillEnd) {
+            val maxVideoEnd = source.length - huaweiHonor.trailerLength
+            val measured = IsoBmffScanner.measureVideoSpan(source, huaweiHonor.videoStartOffset, maxVideoEnd)
+            if (measured != null) {
+                return MotionPhotoMetadata(
+                    format = huaweiHonor.format,
+                    stillContainer = StillContainerType.JPEG,
+                    videoContainer = measured.second,
+                    totalLength = source.length,
+                    primaryImageSpan = primarySpan,
+                    stillSpan = stillSpan,
+                    gainMapSpan = gainMapSpan,
+                    videoSpan = measured.first,
+                    primaryHeaderEnd = header.sosOffset,
+                    presentationTimestampUs = xmp?.presentationTimestampUs
+                )
+            }
+        }
+
+        // 3e. Meizu legacy LivePhoto="<originMs>_<movieLen>" XMP path
+        val meizuLen = xmp?.meizuLivePhotoLength
+        if (meizuLen != null && meizuLen > 16L && meizuLen < source.length) {
+            val videoStart = source.length - meizuLen
+            if (videoStart >= stillEnd) {
+                val measured = IsoBmffScanner.measureVideoSpan(source, videoStart, source.length)
+                if (measured != null) {
+                    return MotionPhotoMetadata(
+                        format = MotionPhotoFormat.MEIZU_LEGACY_JPEG,
+                        stillContainer = StillContainerType.JPEG,
+                        videoContainer = measured.second,
+                        totalLength = source.length,
+                        primaryImageSpan = primarySpan,
+                        stillSpan = stillSpan,
+                        gainMapSpan = gainMapSpan,
+                        videoSpan = measured.first,
+                        primaryHeaderEnd = header.sosOffset,
+                        presentationTimestampUs = xmp.meizuCoverTimeUs ?: xmp.presentationTimestampUs
                     )
                 }
             }
