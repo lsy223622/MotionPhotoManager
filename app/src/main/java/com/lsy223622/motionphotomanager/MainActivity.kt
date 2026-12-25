@@ -1162,7 +1162,10 @@ private fun SlidingModePillSelector(
     val indicatorOffset = if (enableIndicatorAnimation) {
         val animatedOffset by animateDpAsState(
             targetValue = selectedMetric.offset,
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
             label = "ModeIndicatorOffset"
         )
         animatedOffset
@@ -1172,7 +1175,10 @@ private fun SlidingModePillSelector(
     val indicatorWidth = if (enableIndicatorAnimation) {
         val animatedWidth by animateDpAsState(
             targetValue = selectedMetric.width,
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
             label = "ModeIndicatorWidth"
         )
         animatedWidth

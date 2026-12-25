@@ -256,6 +256,7 @@ internal fun MotionPhotoPreviewScreen(
     var isActivePageZoomed by remember(currentPhoto.id) { mutableStateOf(false) }
     var dragOffsetX by remember(currentPhoto.id) { mutableFloatStateOf(0f) }
     var dragOffsetY by remember(currentPhoto.id) { mutableFloatStateOf(0f) }
+    var dismissResetJob by remember(currentPhoto.id) { mutableStateOf<Job?>(null) }
 
     var activeZoomScale by remember(currentPhoto.id) { mutableFloatStateOf(1f) }
     var activeZoomOffsetX by remember(currentPhoto.id) { mutableFloatStateOf(0f) }
@@ -828,12 +829,14 @@ internal fun MotionPhotoPreviewScreen(
                                                 currentOnDragDetails(totalDy)
                                             } else {
                                                 dragMode = PreviewDragMode.Dismiss
+                                                dismissResetJob?.cancel()
+                                                dismissResetJob = null
                                                 isAllPhotosStripExpanded = false
                                                 isDraggingToDismiss = true
                                                 togglePlay = false
                                                 pressPlay = false
-                                                dragOffsetX = totalDx
-                                                dragOffsetY = totalDy.coerceAtLeast(0f)
+                                                dragOffsetX += totalDx
+                                                dragOffsetY = (dragOffsetY + totalDy).coerceAtLeast(0f)
                                             }
                                             velocityTracker.addPosition(change.uptimeMillis, change.position)
                                             change.consume()
@@ -890,7 +893,8 @@ internal fun MotionPhotoPreviewScreen(
                                     isDraggingToDismiss = false
                                     val startX = dragOffsetX
                                     val startY = dragOffsetY
-                                    coroutineScope.launch {
+                                    dismissResetJob?.cancel()
+                                    dismissResetJob = coroutineScope.launch {
                                         launch {
                                             animate(
                                                 initialValue = startX,
