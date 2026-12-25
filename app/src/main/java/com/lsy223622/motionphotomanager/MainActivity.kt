@@ -98,6 +98,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -128,6 +129,7 @@ import android.graphics.Color as AndroidColor
 private val FloatingConsoleBottomPadding = 32.dp
 private val FloatingConsoleExpandedHeight = 140.dp
 private val PhotoGridBottomClearance = FloatingConsoleBottomPadding + FloatingConsoleExpandedHeight + 12.dp
+private val TopBarDropdownShape = ContinuousRoundedRectangle(22.dp)
 
 class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
@@ -570,7 +572,9 @@ private fun HomeTopBar(
 
                         DropdownMenu(
                             expanded = isWorkModeMenuExpanded,
-                            onDismissRequest = { isWorkModeMenuExpanded = false }
+                            onDismissRequest = { isWorkModeMenuExpanded = false },
+                            offset = DpOffset(0.dp, 6.dp),
+                            shape = TopBarDropdownShape
                         ) {
                             val workModes = listOf(
                                 MotionPhotoWorkMode.EXTRACT to R.string.work_mode_extract,
@@ -612,7 +616,9 @@ private fun HomeTopBar(
 
                         DropdownMenu(
                             expanded = isSortVisible,
-                            onDismissRequest = { isSortVisible = false }
+                            onDismissRequest = { isSortVisible = false },
+                            offset = DpOffset(0.dp, 6.dp),
+                            shape = TopBarDropdownShape
                         ) {
                             val sortOptions = listOf(
                                 PhotoSortMode.DATE_DESC to R.string.sort_by_date,
@@ -669,7 +675,9 @@ private fun HomeTopBar(
 
                     DropdownMenu(
                         expanded = isHelpVisible,
-                        onDismissRequest = { isHelpVisible = false }
+                        onDismissRequest = { isHelpVisible = false },
+                        offset = DpOffset(0.dp, 6.dp),
+                        shape = TopBarDropdownShape
                     ) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.keep_photo_only_help)) },
