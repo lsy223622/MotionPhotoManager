@@ -4,19 +4,113 @@ import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
-import kotlin.text.Charsets
 
 object MotionPhotoProcessor {
     private const val TAG = "MotionPhotoProcessor"
+    private const val STREAM_BUFFER_SIZE = 64 * 1024
 
     /**
-     * Extracts the static image from a motion photo.
-     * 
-     * @param inputStream The source motion photo stream.
-     * @param outputStream The destination for the static image.
-     * @param videoOffset The offset from the end of the file where the video starts.
-     * @param totalLength The total length of the motion photo file.
+     * Losslessly extracts the static image (preserving Ultra HDR GainMap when present)
+     * according to the parsed [MotionPhotoMetadata].
+     *
+     * For JPEG containers, sanitization is applied strictly in-place within the primary JPEG
+     * header segments (preserving byte offsets so MPF pointers into the GainMap JPEG remain
+     * byte-exact), and all trailing SEF/AutoPlay/MP4/jxrs data after [MotionPhotoMetadata.stillSpan]
+     * is stripped cleanly.
      */
+    fun extractStaticImage(
+        source: ByteSource,
+        metadata: MotionPhotoMetadata,
+        outputStream: OutputStream
+    ): Boolean {
+        return try {
+            when (metadata.stillContainer) {
+                StillContainerType.JPEG -> extractStaticJpeg(source, metadata, outputStream)
+                StillContainerType.HEIC -> false // Implemented in Batch 3
+            }
+        } catch (e: Exception) {
+            safeLogError("Error extracting static image", e)
+            false
+        }
+    }
+
+    /**
+     * Losslessly extracts the exact clean primary video stream `[videoSpan.start, videoSpan.endExclusive)`,
+     * excluding any trailing vendor metadata (Samsung SEFT, OPPO jxrs/subVideo, Huawei/Honor LIVE_, etc.).
+     */
+    fun extractVideo(
+        source: ByteSource,
+        metadata: MotionPhotoMetadata,
+        outputStream: OutputStream
+    ): Boolean {
+        val videoSpan = metadata.videoSpan ?: return false
+        if (videoSpan.start < 0L || videoSpan.length <= 0L || videoSpan.endExclusive > source.length) {
+            return false
+        }
+        return try {
+            copySpan(source, videoSpan.start, videoSpan.length, outputStream)
+        } catch (e: Exception) {
+            safeLogError("Error extracting video", e)
+            false
+        }
+    }
+
+    private fun extractStaticJpeg(
+        source: ByteSource,
+        metadata: MotionPhotoMetadata,
+        outputStream: OutputStream
+    ): Boolean {
+        val stillSpan = metadata.stillSpan
+        if (stillSpan.start != 0L || stillSpan.length <= 4L || stillSpan.endExclusive > source.length) {
+            return false
+        }
+
+        // Only read & sanitize the primary JPEG header (before SOS, clamped to primaryImageSpan)
+        val headerLimit = metadata.primaryHeaderEnd
+            .coerceIn(0L, metadata.primaryImageSpan.length)
+            .coerceAtMost(512L * 1024L)
+            .toInt()
+
+        if (headerLimit > 0) {
+            val headerBytes = source.readBytes(0L, headerLimit)
+            if (headerBytes.size != headerLimit) return false
+            val sanitized = sanitizeXmpHeader(headerBytes)
+            outputStream.write(sanitized)
+        }
+
+        // Stream the remainder of Primary JPEG + complete Ultra HDR GainMap JPEG untouched!
+        val remainingOffset = headerLimit.toLong()
+        val remainingLength = stillSpan.length - remainingOffset
+        if (remainingLength > 0L) {
+            if (!copySpan(source, remainingOffset, remainingLength, outputStream)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun copySpan(
+        source: ByteSource,
+        startOffset: Long,
+        length: Long,
+        outputStream: OutputStream
+    ): Boolean {
+        val buffer = ByteArray(STREAM_BUFFER_SIZE)
+        var pos = startOffset
+        var remaining = length
+        while (remaining > 0L) {
+            val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+            val read = source.readAt(pos, buffer, 0, toRead)
+            if (read <= 0) return false
+            outputStream.write(buffer, 0, read)
+            pos += read.toLong()
+            remaining -= read.toLong()
+        }
+        return true
+    }
+
+    // ---- Legacy stream overloads (kept until Batch 5 migrates MotionPhotoRepository) ----
+
     fun extractStaticImage(
         inputStream: InputStream,
         outputStream: OutputStream,
@@ -45,7 +139,7 @@ object MotionPhotoProcessor {
             outputStream.write(sanitized)
             return true
         } catch (e: Exception) {
-            Log.e(TAG, "Error extracting static image", e)
+            safeLogError("Error extracting static image", e)
             return false
         }
     }
@@ -69,7 +163,7 @@ object MotionPhotoProcessor {
             }
             true
         } catch (e: Exception) {
-            Log.e(TAG, "Error extracting video", e)
+            safeLogError("Error extracting video", e)
             false
         }
     }
@@ -90,22 +184,25 @@ object MotionPhotoProcessor {
         return true
     }
 
-    private fun sanitizeXmpHeader(imageData: ByteArray): ByteArray {
+    /**
+     * Strictly length-preserving in-place sanitization of EXIF/XMP motion flags.
+     * Preserves Ultra HDR `hdrgm:*` metadata, `Primary` and `GainMap` directory entries,
+     * and keeps all byte offsets (EXIF IFD, MPF -> GainMap JPEG) 100% invariant.
+     */
+    internal fun sanitizeXmpHeader(imageData: ByteArray): ByteArray {
         val scanLength = imageData.size
         if (scanLength <= 0) return imageData
 
-        // ========== 1. 二进制外科手术：定点抹除小米私有 EXIF 标签 0x8897 ==========
-        val searchLimit = minOf(scanLength, 256 * 1024) // 绝大多数情况 EXIF 都在前 256KB 内
-
-        // 穷举该标签在 IFD 中可能出现的全部四种 12 字节合法形态
+        // 1. Binary surgical erasure of Xiaomi private EXIF tag 0x8897 (value 1 -> zeroed)
+        val searchLimit = minOf(scanLength, 256 * 1024)
         val sequencesToZeroOut = listOf(
-            // Big-Endian SHORT 格式: 88 97 00 03 00 00 00 01 00 01 00 00
+            // Big-Endian SHORT: 88 97 00 03 00 00 00 01 00 01 00 00
             byteArrayOf(0x88.toByte(), 0x97.toByte(), 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00),
-            // Big-Endian BYTE 格式: 88 97 00 01 00 00 00 01 01 00 00 00
+            // Big-Endian BYTE:  88 97 00 01 00 00 00 01 01 00 00 00
             byteArrayOf(0x88.toByte(), 0x97.toByte(), 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00),
-            // Little-Endian SHORT 格式: 97 88 03 00 01 00 00 00 01 00 00 00
+            // Little-Endian SHORT: 97 88 03 00 01 00 00 00 01 00 00 00
             byteArrayOf(0x97.toByte(), 0x88.toByte(), 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00),
-            // Little-Endian BYTE 格式: 97 88 01 00 01 00 00 00 01 00 00 00
+            // Little-Endian BYTE:  97 88 01 00 01 00 00 00 01 00 00 00
             byteArrayOf(0x97.toByte(), 0x88.toByte(), 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00)
         )
 
@@ -120,24 +217,21 @@ object MotionPhotoProcessor {
                     }
                 }
                 if (match) {
-                    // 找到后进行破坏：把标签 ID 改为 00 00 (废弃标签)，并把后面的参数值全归零
                     for (k in 0..11) {
                         imageData[i + k] = 0x00
                     }
-                    Log.d(TAG, "成功抹除小米私有 EXIF 动态标志 0x8897，位于偏移量: $i")
                 }
                 i++
             }
         }
 
-        // ========== 2. 文本替换：应对隐藏在 JSON 和 XML 中的残留 ==========
+        // 2. Length-preserving text sanitization of MakerNote JSON & XMP motion declarations
         var header = String(imageData, 0, scanLength, Charsets.ISO_8859_1)
 
-        // 抹除可能隐藏在 MakerNotes JSON 字符串中的标记 (用空格等长替换 true/1，保持字节偏移绝对不偏)
         val jsonRegexes = listOf(
-            Regex("(\"isDynamic\"\\s*:\\s*)(true|1)"),
-            Regex("(\"isMicroVideo\"\\s*:\\s*)(true|1)"),
-            Regex("(\"microVideo\"\\s*:\\s*)(true|1)")
+            Regex("""("isDynamic"\s*:\s*)(true|1)"""),
+            Regex("""("isMicroVideo"\s*:\s*)(true|1)"""),
+            Regex("""("microVideo"\s*:\s*)(true|1)""")
         )
         jsonRegexes.forEach { regex ->
             header = regex.replace(header) { match ->
@@ -148,25 +242,45 @@ object MotionPhotoProcessor {
             }
         }
 
-        // 之前优化好的强大 XML 节点抹除逻辑 (必须保留)
-        val attrRegex = Regex("[A-Za-z0-9_]+:(?:MotionPhoto|MicroVideo|IsDynamicPhoto)[A-Za-z0-9_]*\\s*=\\s*[\"'][^\"']*[\"']")
+        // Remove MotionPhoto / MicroVideo / Oplus / vivo / Xiaomi / Meizu motion attributes
+        val attrRegex = Regex(
+            """(?:[A-Za-z0-9_]+:(?:MotionPhoto|MicroVideo|IsDynamicPhoto|VMotionPhoto|VMediaKitVersion|OLivePhoto|LivePhoto|LiveCover|LiveCrop|LiveMute)[A-Za-z0-9_]*|OpCamera:VideoLength|MiCamera:XMPMeta)\s*=\s*["'][^"']*["']"""
+        )
         header = attrRegex.replace(header) { " ".repeat(it.value.length) }
 
-        val elementRegex = Regex("(?s)<[A-Za-z0-9_]+:(?:MotionPhoto|MicroVideo|IsDynamicPhoto)[^>]*>.*?</[A-Za-z0-9_]+:(?:MotionPhoto|MicroVideo|IsDynamicPhoto)[^>]*>")
+        val elementRegex = Regex(
+            """(?s)<(?:[A-Za-z0-9_]+:(?:MotionPhoto|MicroVideo|IsDynamicPhoto|VMotionPhoto|VMediaKitVersion|OLivePhoto|LivePhoto|LiveCover|LiveCrop|LiveMute)[A-Za-z0-9_]*|OpCamera:VideoLength|MiCamera:XMPMeta)[^>]*>.*?</(?:[A-Za-z0-9_]+:(?:MotionPhoto|MicroVideo|IsDynamicPhoto|VMotionPhoto|VMediaKitVersion|OLivePhoto|LivePhoto|LiveCover|LiveMute)[A-Za-z0-9_]*|OpCamera:VideoLength|MiCamera:XMPMeta)[^>]*>"""
+        )
         header = elementRegex.replace(header) { " ".repeat(it.value.length) }
 
-        val selfClosingRegex = Regex("<[A-Za-z0-9_]+:(?:MotionPhoto|MicroVideo|IsDynamicPhoto)[^>]*/>")
+        val selfClosingRegex = Regex(
+            """<(?:[A-Za-z0-9_]+:(?:MotionPhoto|MicroVideo|IsDynamicPhoto|VMotionPhoto|VMediaKitVersion|OLivePhoto|LivePhoto|LiveCover|LiveMute)[A-Za-z0-9_]*|OpCamera:VideoLength|MiCamera:XMPMeta)[^>]*/>"""
+        )
         header = selfClosingRegex.replace(header) { " ".repeat(it.value.length) }
 
-        val motionItemRegex = Regex("(?s)<rdf:li\\s+rdf:parseType=\\\"Resource\\\">(?:(?!</rdf:li>).)*Item:Semantic=\\\"MotionPhoto\\\"(?:(?!</rdf:li>).)*</rdf:li>")
+        // Remove only the MotionPhoto video <rdf:li> entry (preserving Primary & GainMap entries!)
+        val motionItemRegex = Regex(
+            """(?s)<rdf:li\b[^>]*>(?:(?!</rdf:li>).)*(?:Item:Semantic\s*=\s*["']MotionPhoto["']|Item:Mime\s*=\s*["']video/[^"']*["'])(?:(?!</rdf:li>).)*</rdf:li>"""
+        )
         header = motionItemRegex.replace(header) { " ".repeat(it.value.length) }
 
-        // 将文本转换回二进制
+        // Reset non-zero Item:Padding (e.g. Samsung S26U Primary Padding="503499" for stripped SEF/AutoPlay)
+        val nonZeroPaddingRegex = Regex("""(Item:Padding\s*=\s*["'])([1-9]\d*)(["'])""")
+        header = nonZeroPaddingRegex.replace(header) { match ->
+            val fullLen = match.value.length
+            val replaced = "${match.groupValues[1]}0${match.groupValues[3]}"
+            replaced.padEnd(fullLen, ' ')
+        }
+
         val patchedHeader = header.toByteArray(Charsets.ISO_8859_1)
         if (patchedHeader.size == scanLength) {
             System.arraycopy(patchedHeader, 0, imageData, 0, scanLength)
         }
 
         return imageData
+    }
+
+    private fun safeLogError(msg: String, e: Throwable) {
+        runCatching { Log.e(TAG, msg, e) }
     }
 }
