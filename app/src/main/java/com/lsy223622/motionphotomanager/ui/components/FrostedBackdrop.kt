@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -41,6 +42,7 @@ fun FrostedBackdrop(
     backdropLayer: GraphicsLayer?,
     shape: Shape,
     overlayColor: Color,
+    overlayBrush: Brush? = null,
     fallbackOverlayColor: Color = overlayColor.copy(alpha = (overlayColor.alpha + 0.22f).coerceAtMost(0.95f)),
     blurRadius: Dp = 24.dp,
     invalidationKey: () -> Int = { 0 },
@@ -86,7 +88,13 @@ fun FrostedBackdrop(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(overlayColor)
+                    .then(
+                        if (overlayBrush != null) {
+                            Modifier.background(overlayBrush)
+                        } else {
+                            Modifier.background(overlayColor)
+                        }
+                    )
             )
         } else {
             Box(

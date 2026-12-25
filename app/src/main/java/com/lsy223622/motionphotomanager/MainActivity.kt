@@ -89,6 +89,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
@@ -100,9 +101,11 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -422,8 +425,20 @@ class MainActivity : ComponentActivity() {
                         }
 
                         // Unified frosted-glass container covering BOTH HomeTopBar and the pinned
-                        // DateGroupHeader as one seamless blur surface (zero seam between them).
+                        // DateGroupHeader as one seamless blur surface (zero seam between them),
+                        // fading vertically from translucent at the bottom to opaque at the top.
                         val pinnedOverlay = pinnedDateHeaderState.activeOverlayProvider()
+                        val topBarSurface = MaterialTheme.colorScheme.surface
+                        val topBarOverlayBrush = remember(topBarSurface) {
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to topBarSurface.copy(alpha = 1.0f),
+                                    0.22f to topBarSurface.copy(alpha = 0.96f),
+                                    0.62f to topBarSurface.copy(alpha = 0.72f),
+                                    1.0f to topBarSurface.copy(alpha = 0.54f)
+                                )
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -437,7 +452,8 @@ class MainActivity : ComponentActivity() {
                             FrostedBackdrop(
                                 backdropLayer = homeBackdropLayer,
                                 shape = RectangleShape,
-                                overlayColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.62f),
+                                overlayColor = topBarSurface.copy(alpha = 0.68f),
+                                overlayBrush = topBarOverlayBrush,
                                 fallbackOverlayColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
                                 blurRadius = 26.dp,
                                 invalidationKey = homeBackdropInvalidationKey,
@@ -464,29 +480,33 @@ class MainActivity : ComponentActivity() {
                                 )
 
                                 if (pinnedOverlay != null && pinnedOverlay.heightPx > 0) {
-                                    val visibleStickyHeightPx = (pinnedOverlay.heightPx + pinnedOverlay.pushOffsetY)
-                                        .coerceAtLeast(0)
-                                    if (visibleStickyHeightPx > 0) {
-                                        Box(
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clipToBounds()
+                                            .layout { measurable, constraints ->
+                                                val fullPlaceable = measurable.measure(
+                                                    constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+                                                )
+                                                val visibleH = (fullPlaceable.height + pinnedOverlay.pushOffsetY)
+                                                    .coerceAtLeast(0)
+                                                layout(fullPlaceable.width, visibleH) {
+                                                    fullPlaceable.placeRelative(0, pinnedOverlay.pushOffsetY)
+                                                }
+                                            }
+                                    ) {
+                                        DateGroupHeader(
+                                            title = pinnedOverlay.entry.title,
+                                            count = pinnedOverlay.entry.count,
+                                            state = pinnedOverlay.entry.state,
+                                            onToggle = {
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                viewModel.toggleSelectionForIds(pinnedOverlay.entry.photoIds)
+                                            },
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(with(density) { visibleStickyHeightPx.toDp() })
-                                                .clipToBounds()
-                                        ) {
-                                            DateGroupHeader(
-                                                title = pinnedOverlay.entry.title,
-                                                count = pinnedOverlay.entry.count,
-                                                state = pinnedOverlay.entry.state,
-                                                onToggle = {
-                                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                                    viewModel.toggleSelectionForIds(pinnedOverlay.entry.photoIds)
-                                                },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .offset { IntOffset(0, pinnedOverlay.pushOffsetY) }
-                                                    .padding(horizontal = 8.dp)
-                                            )
-                                        }
+                                                .padding(horizontal = 8.dp)
+                                        )
                                     }
                                 }
                             }

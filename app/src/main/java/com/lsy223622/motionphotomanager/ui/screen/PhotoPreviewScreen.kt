@@ -85,6 +85,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.RectangleShape
@@ -1215,6 +1216,15 @@ internal fun MotionPhotoPreviewScreen(
         } // End recorded preview content layer
 
         val controlsEnabled = phase == PreviewPhase.Settled && !isDraggingToDismiss && !isImmersive
+        val previewTopBarBrush = remember {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.Black.copy(alpha = 0.92f),
+                    0.35f to Color.Black.copy(alpha = 0.72f),
+                    1.0f to Color.Black.copy(alpha = 0.36f)
+                )
+            )
+        }
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -1225,6 +1235,7 @@ internal fun MotionPhotoPreviewScreen(
                 backdropLayer = backdropLayer,
                 shape = RectangleShape,
                 overlayColor = Color.Black.copy(alpha = 0.44f),
+                overlayBrush = previewTopBarBrush,
                 fallbackOverlayColor = Color.Black.copy(alpha = 0.68f),
                 blurRadius = 22.dp,
                 modifier = Modifier.matchParentSize()
