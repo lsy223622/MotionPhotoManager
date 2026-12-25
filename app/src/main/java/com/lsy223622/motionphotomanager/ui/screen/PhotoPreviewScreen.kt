@@ -108,9 +108,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import coil.compose.AsyncImage
-import coil.imageLoader
-import coil.request.ImageRequest
+import coil3.SingletonImageLoader
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.ui.components.CircleCheckState
@@ -436,7 +437,7 @@ internal fun MotionPhotoPreviewScreen(
         )
         onUpdatePreviewWindow(current, neighbors)
         neighbors.forEach { neighbor ->
-            appContext.imageLoader.enqueue(
+            SingletonImageLoader.get(appContext).enqueue(
                 ImageRequest.Builder(appContext)
                     .data(neighbor.uri)
                     .memoryCacheKey("photo_cache_${neighbor.id}")

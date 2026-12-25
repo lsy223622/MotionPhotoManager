@@ -25,6 +25,9 @@ android {
     }
 
     packaging {
+        dex {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += setOf(
                 "META-INF/*.version",
