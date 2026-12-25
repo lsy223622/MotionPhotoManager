@@ -26,7 +26,7 @@ object MotionPhotoProcessor {
         return try {
             when (metadata.stillContainer) {
                 StillContainerType.JPEG -> extractStaticJpeg(source, metadata, outputStream)
-                StillContainerType.HEIC -> false // Implemented in Batch 3
+                StillContainerType.HEIC -> extractStaticHeic(source, metadata, outputStream)
             }
         } catch (e: Exception) {
             safeLogError("Error extracting static image", e)
@@ -84,6 +84,54 @@ object MotionPhotoProcessor {
         if (remainingLength > 0L) {
             if (!copySpan(source, remainingOffset, remainingLength, outputStream)) {
                 return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * Losslessly strips `mpvd` and `sefd` top-level boxes from a HEIC Motion Photo while
+     * performing strictly equal-length XMP sanitization on MotionPhoto XMP blocks so that
+     * all HEIC `iloc` item offsets, HEVC image tiles, and Ultra HDR GainMap (`tmap`/`hdrgm`)
+     * remain 100% byte-accurate.
+     */
+    private fun extractStaticHeic(
+        source: ByteSource,
+        metadata: MotionPhotoMetadata,
+        outputStream: OutputStream
+    ): Boolean {
+        val removeSorted = metadata.heicRemoveBoxSpans.sortedBy { it.start }
+        val sanitizeSorted = metadata.heicXmpSanitizeSpans.sortedBy { it.start }
+
+        val keptRanges = mutableListOf<ByteSpan>()
+        var cursor = 0L
+        for (rm in removeSorted) {
+            if (rm.start > cursor) {
+                keptRanges.add(ByteSpan(cursor, rm.start - cursor))
+            }
+            cursor = maxOf(cursor, rm.endExclusive)
+        }
+        if (cursor < source.length) {
+            keptRanges.add(ByteSpan(cursor, source.length - cursor))
+        }
+        if (keptRanges.isEmpty()) return false
+
+        for (range in keptRanges) {
+            var pos = range.start
+            val rangeEnd = range.endExclusive
+            val overlappingSanitizes = sanitizeSorted.filter { it.start >= range.start && it.endExclusive <= rangeEnd }
+            for (san in overlappingSanitizes) {
+                if (san.start > pos) {
+                    if (!copySpan(source, pos, san.start - pos, outputStream)) return false
+                }
+                val rawXmp = source.readBytes(san.start, san.length.toInt())
+                if (rawXmp.size != san.length.toInt()) return false
+                val cleaned = sanitizeXmpTextOnly(rawXmp)
+                outputStream.write(cleaned)
+                pos = san.endExclusive
+            }
+            if (pos < rangeEnd) {
+                if (!copySpan(source, pos, rangeEnd - pos, outputStream)) return false
             }
         }
         return true
@@ -226,7 +274,14 @@ object MotionPhotoProcessor {
         }
 
         // 2. Length-preserving text sanitization of MakerNote JSON & XMP motion declarations
-        var header = String(imageData, 0, scanLength, Charsets.ISO_8859_1)
+        return sanitizeXmpTextOnly(imageData)
+    }
+
+    private fun sanitizeXmpTextOnly(data: ByteArray): ByteArray {
+        val scanLength = data.size
+        if (scanLength <= 0) return data
+
+        var header = String(data, 0, scanLength, Charsets.ISO_8859_1)
 
         val jsonRegexes = listOf(
             Regex("""("isDynamic"\s*:\s*)(true|1)"""),
@@ -274,10 +329,10 @@ object MotionPhotoProcessor {
 
         val patchedHeader = header.toByteArray(Charsets.ISO_8859_1)
         if (patchedHeader.size == scanLength) {
-            System.arraycopy(patchedHeader, 0, imageData, 0, scanLength)
+            System.arraycopy(patchedHeader, 0, data, 0, scanLength)
         }
 
-        return imageData
+        return data
     }
 
     private fun safeLogError(msg: String, e: Throwable) {

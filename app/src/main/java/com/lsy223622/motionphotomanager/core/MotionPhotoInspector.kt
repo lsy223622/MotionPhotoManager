@@ -12,6 +12,9 @@ object MotionPhotoInspector {
         if (JpegStructureScanner.isJpegAt(source, 0L)) {
             return inspectJpeg(source)
         }
+        if (HeicMotionPhotoParser.isHeicAt(source)) {
+            return HeicMotionPhotoParser.inspect(source)
+        }
         return null
     }
 

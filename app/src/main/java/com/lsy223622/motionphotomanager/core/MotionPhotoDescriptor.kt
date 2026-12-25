@@ -49,10 +49,12 @@ data class MotionPhotoMetadata(
     val primaryHeaderEnd: Long = primaryImageSpan.length,
     val presentationTimestampUs: Long? = null,
     val pairingId: String? = null,
-    val heicRemoveBoxSpans: List<ByteSpan> = emptyList()
+    val heicRemoveBoxSpans: List<ByteSpan> = emptyList(),
+    val heicXmpSanitizeSpans: List<ByteSpan> = emptyList(),
+    val heicHasGainMap: Boolean = false
 ) {
     val hasGainMap: Boolean
-        get() = gainMapSpan != null
+        get() = gainMapSpan != null || heicHasGainMap
 
     val isPairedFormat: Boolean
         get() = format == MotionPhotoFormat.VIVO_PAIRED || format == MotionPhotoFormat.APPLE_PAIRED
