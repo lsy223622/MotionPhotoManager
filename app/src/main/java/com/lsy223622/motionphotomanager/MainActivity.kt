@@ -96,6 +96,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -495,6 +496,7 @@ private fun HomeTopBar(
 ) {
     var isHelpVisible by remember { mutableStateOf(false) }
     var isSortVisible by remember { mutableStateOf(false) }
+    var isWorkModeMenuExpanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val versionName = remember(context) {
         runCatching {
@@ -513,13 +515,19 @@ private fun HomeTopBar(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
                     Text(
                         text = stringResource(R.string.motion_photos_title),
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = if (isInitialScanLoading) {
@@ -532,8 +540,69 @@ private fun HomeTopBar(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.padding(end = 4.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .clip(ContinuousRoundedRectangle(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f))
+                                .clickable { isWorkModeMenuExpanded = true }
+                                .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when (workMode) {
+                                    MotionPhotoWorkMode.EXTRACT -> stringResource(R.string.work_mode_extract)
+                                    MotionPhotoWorkMode.CONVERT -> stringResource(R.string.work_mode_convert)
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = isWorkModeMenuExpanded,
+                            onDismissRequest = { isWorkModeMenuExpanded = false }
+                        ) {
+                            val workModes = listOf(
+                                MotionPhotoWorkMode.EXTRACT to R.string.work_mode_extract,
+                                MotionPhotoWorkMode.CONVERT to R.string.work_mode_convert
+                            )
+                            workModes.forEach { (optionWorkMode, labelRes) ->
+                                val isSelected = workMode == optionWorkMode
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(labelRes)) },
+                                    trailingIcon = {
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        onWorkModeSelected(optionWorkMode)
+                                        isWorkModeMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
                     Box {
-                        IconButton(onClick = { isSortVisible = true }) {
+                        IconButton(
+                            onClick = { isSortVisible = true },
+                            modifier = Modifier.size(40.dp)
+                        ) {
                             SortModeBadgeIcon(
                                 sortMode = sortMode,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -587,7 +656,10 @@ private fun HomeTopBar(
                     }
 
                     Box {
-                        IconButton(onClick = { isHelpVisible = true }) {
+                        IconButton(
+                            onClick = { isHelpVisible = true },
+                            modifier = Modifier.size(40.dp)
+                        ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
                                 contentDescription = stringResource(R.string.processing_mode_help),
@@ -670,7 +742,6 @@ private fun HomeTopBar(
                 workMode = workMode,
                 selectedMode = selectedMode,
                 deleteOriginalAfterProcessing = deleteOriginalAfterProcessing,
-                onWorkModeSelected = onWorkModeSelected,
                 onModeSelected = onModeSelected,
                 onDeleteOriginalChanged = onDeleteOriginalChanged
             )
@@ -862,12 +933,9 @@ private fun HomeActionOptionsRow(
     workMode: MotionPhotoWorkMode,
     selectedMode: MotionPhotoProcessingMode,
     deleteOriginalAfterProcessing: Boolean,
-    onWorkModeSelected: (MotionPhotoWorkMode) -> Unit,
     onModeSelected: (MotionPhotoProcessingMode) -> Unit,
     onDeleteOriginalChanged: (Boolean) -> Unit
 ) {
-    var isWorkModeMenuExpanded by remember { mutableStateOf(false) }
-
     val extractOptions = listOf(
         MotionPhotoProcessingMode.PHOTO_ONLY to stringResource(R.string.retain_photo),
         MotionPhotoProcessingMode.VIDEO_ONLY to stringResource(R.string.retain_video),
@@ -882,64 +950,6 @@ private fun HomeActionOptionsRow(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(modifier = Modifier.padding(end = 6.dp)) {
-            Row(
-                modifier = Modifier
-                    .clip(ContinuousRoundedRectangle(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
-                    .clickable { isWorkModeMenuExpanded = true }
-                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = when (workMode) {
-                        MotionPhotoWorkMode.EXTRACT -> stringResource(R.string.work_mode_extract)
-                        MotionPhotoWorkMode.CONVERT -> stringResource(R.string.work_mode_convert)
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            DropdownMenu(
-                expanded = isWorkModeMenuExpanded,
-                onDismissRequest = { isWorkModeMenuExpanded = false }
-            ) {
-                val workModes = listOf(
-                    MotionPhotoWorkMode.EXTRACT to R.string.work_mode_extract,
-                    MotionPhotoWorkMode.CONVERT to R.string.work_mode_convert
-                )
-                workModes.forEach { (optionWorkMode, labelRes) ->
-                    val isSelected = workMode == optionWorkMode
-                    DropdownMenuItem(
-                        text = { Text(stringResource(labelRes)) },
-                        trailingIcon = {
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        },
-                        onClick = {
-                            onWorkModeSelected(optionWorkMode)
-                            isWorkModeMenuExpanded = false
-                        }
-                    )
-                }
-            }
-        }
-
         AnimatedContent(
             targetState = workMode,
             transitionSpec = {

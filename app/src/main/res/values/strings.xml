@@ -2,7 +2,7 @@
     <string name="app_name">Motion Photo Manager</string>
     
     <!-- Main Screen -->
-    <string name="motion_photos_title">Motion Photos Manager</string>
+    <string name="motion_photos_title">Motion Photos</string>
     <string name="photos_count">%d photos</string>
     <string name="scanning_photos">Scanning photos</string>
     <string name="no_motion_photos_found">No motion photos found</string>
@@ -33,15 +33,15 @@
     <string name="work_mode_convert">Convert</string>
     <string name="retain_photo">Photo</string>
     <string name="retain_video">Video</string>
-    <string name="retain_photo_and_video">Photo+Video</string>
-    <string name="convert_target_android">Android Std</string>
+    <string name="retain_photo_and_video">Both</string>
+    <string name="convert_target_android">Android</string>
     <string name="convert_target_apple">Apple Live</string>
     <string name="delete_original_file">Delete original</string>
     <string name="processing_mode_help">Processing mode help</string>
     <string name="keep_photo_only_help">Extract Photo: export the still image as a separate file.</string>
     <string name="keep_video_only_help">Extract Video: export the embedded video as a separate file.</string>
-    <string name="split_both_parts_help">Extract Photo+Video: export the still image and embedded video as separate files.</string>
-    <string name="convert_android_help">Convert to Android Std: losslessly repackage as Google Motion Photo 1.0 (keeps GainMap &amp; EXIF).</string>
+    <string name="split_both_parts_help">Extract Both: export the still image and embedded video as separate files.</string>
+    <string name="convert_android_help">Convert to Android: losslessly repackage as Google Motion Photo 1.0 (keeps GainMap &amp; EXIF).</string>
     <string name="convert_apple_help">Convert to Apple Live: losslessly export paired photo + QuickTime .mov (keeps GainMap &amp; EXIF).</string>
     <string name="processing_mode_delete_original_help">If delete original is checked, converted source files are moved to the system trash (skipped files are never deleted).</string>
     <string name="batch_summary_converted">Converted %d</string>

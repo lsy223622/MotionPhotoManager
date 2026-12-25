@@ -429,7 +429,7 @@ fun BottomFloatingConsole(
     ) { mode ->
         when (mode) {
             ConsoleMode.Confirming, ConsoleMode.Processing, ConsoleMode.Stopping -> confirmActionButtonWidth
-            ConsoleMode.Idle, ConsoleMode.Selecting -> 152.dp
+            ConsoleMode.Idle, ConsoleMode.Selecting -> 160.dp
         }
     }
     val actionButtonsGap by consoleTransition.animateDp(
@@ -1013,7 +1013,7 @@ fun BottomFloatingConsole(
                             contentPadding = if (uiState.isConfirming || uiState.isProcessing) {
                                 PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                             } else {
-                                PaddingValues(horizontal = 32.dp, vertical = 12.dp)
+                                PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                             }
                         ) {
                             AnimatedContent(
@@ -1029,7 +1029,8 @@ fun BottomFloatingConsole(
                                         text = primaryActionText,
                                         fontSize = 16.sp,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Clip
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     PrimaryButtonLabelMode.Confirm -> Text(
                                         text = stringResource(R.string.confirm),
