@@ -20,6 +20,21 @@ object MotionPhotoNaming {
         return "VIDEO_$base.${container.extension}"
     }
 
+    fun buildAndroidMotionPhotoName(originalName: String, container: StillContainerType): String {
+        val base = extractBaseName(originalName)
+        return "MP_$base.${container.extension}"
+    }
+
+    fun buildAppleLiveStillName(originalName: String, container: StillContainerType): String {
+        val base = extractBaseName(originalName)
+        return "LIVE_$base.${container.extension}"
+    }
+
+    fun buildAppleLiveVideoName(originalName: String): String {
+        val base = extractBaseName(originalName)
+        return "LIVE_$base.${VideoContainerType.QUICKTIME.extension}"
+    }
+
     fun extractBaseName(originalName: String): String {
         val dotIndex = originalName.lastIndexOf('.')
         val withoutExt = if (dotIndex > 0) originalName.substring(0, dotIndex) else originalName

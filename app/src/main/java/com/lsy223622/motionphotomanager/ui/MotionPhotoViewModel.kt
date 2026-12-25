@@ -12,6 +12,8 @@ import androidx.lifecycle.viewModelScope
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.data.MotionPhotoRepository
+import com.lsy223622.motionphotomanager.data.MotionPhotoWorkMode
+import com.lsy223622.motionphotomanager.data.ProcessPhotoOutcome
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +29,14 @@ enum class PhotoSortMode {
     PHOTO_SIZE_DESC,
     FILE_SIZE_DESC
 }
+
+data class BatchCompletionSummary(
+    val mode: MotionPhotoProcessingMode,
+    val convertedCount: Int,
+    val skippedCount: Int,
+    val unsupportedCodecCount: Int,
+    val failedCount: Int
+)
 
 data class UiState(
     val photos: List<MotionPhoto> = emptyList(),
@@ -48,9 +58,11 @@ data class UiState(
     val previewPhoto: MotionPhoto? = null,
     val previewVideoPaths: Map<Long, String> = emptyMap(),
     val isPreviewLoading: Boolean = false,
+    val workMode: MotionPhotoWorkMode = MotionPhotoWorkMode.EXTRACT,
     val processingMode: MotionPhotoProcessingMode = MotionPhotoProcessingMode.PHOTO_ONLY,
     val deleteOriginalAfterProcessing: Boolean = true,
-    val sortMode: PhotoSortMode = PhotoSortMode.DATE_DESC
+    val sortMode: PhotoSortMode = PhotoSortMode.DATE_DESC,
+    val batchCompletionSummary: BatchCompletionSummary? = null
 ) {
     val previewVideoPath: String?
         get() = previewPhoto?.id?.let { previewVideoPaths[it] }
@@ -61,6 +73,8 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
     private val repository = MotionPhotoRepository(application)
     private var pendingTrashUris: List<Uri> = emptyList()
     private var previewVideoJob: Job? = null
+    private var lastExtractMode: MotionPhotoProcessingMode = MotionPhotoProcessingMode.PHOTO_ONLY
+    private var lastConvertMode: MotionPhotoProcessingMode = MotionPhotoProcessingMode.CONVERT_ANDROID_STANDARD
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -169,9 +183,36 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
         setSelection(emptySet())
     }
 
+    fun setWorkMode(workMode: MotionPhotoWorkMode) {
+        _uiState.update { state ->
+            if (state.workMode == workMode) return@update state
+            val targetMode = when (workMode) {
+                MotionPhotoWorkMode.EXTRACT -> lastExtractMode
+                MotionPhotoWorkMode.CONVERT -> lastConvertMode
+            }
+            state.copy(
+                workMode = workMode,
+                processingMode = targetMode,
+                selectedReclaimedBytes = calculateReclaimedBytes(
+                    photos = state.photos,
+                    selectedIds = state.selectedIds,
+                    mode = targetMode,
+                    deleteOriginalAfterProcessing = state.deleteOriginalAfterProcessing
+                ),
+                isConfirming = false
+            )
+        }
+    }
+
     fun setProcessingMode(mode: MotionPhotoProcessingMode) {
+        if (mode.isConvertMode) {
+            lastConvertMode = mode
+        } else {
+            lastExtractMode = mode
+        }
         _uiState.update { state ->
             state.copy(
+                workMode = mode.workMode,
                 processingMode = mode,
                 selectedReclaimedBytes = calculateReclaimedBytes(
                     photos = state.photos,
@@ -181,6 +222,12 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
                 ),
                 isConfirming = false
             )
+        }
+    }
+
+    fun consumeBatchSummary() {
+        _uiState.update { state ->
+            if (state.batchCompletionSummary == null) state else state.copy(batchCompletionSummary = null)
         }
     }
 
@@ -308,6 +355,7 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         viewModelScope.launch {
+            var completedSummary: BatchCompletionSummary? = null
             runCatching {
                 val successfulUris = mutableListOf<Uri>()
                 var processedReclaimedBytes = 0L
@@ -315,6 +363,11 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
                 var processedConvertedBytes = 0L
                 var processedPhotoBytes = 0L
                 var processedVideoBytes = 0L
+                var convertedCount = 0
+                var skippedCount = 0
+                var unsupportedCodecCount = 0
+                var failedCount = 0
+                val batchMode = _uiState.value.processingMode
 
                 for (photo in selectedPhotos) {
                     if (_uiState.value.isStopRequested) break
@@ -325,19 +378,30 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
 
                     val currentMode = _uiState.value.processingMode
                     val deleteOriginalAfterProcessing = _uiState.value.deleteOriginalAfterProcessing
-                    val success = repository.processPhoto(photo, currentMode)
-                    if (success) {
-                        successfulUris.add(photo.uri)
-                        photo.companionVideoUri?.let { successfulUris.add(it) }
-                        processedPhotoBytes += calculatePhotoBytes(photo)
-                        processedVideoBytes += calculateVideoBytes(photo)
-                        processedOriginalBytes += calculateOriginalBytes(photo)
-                        processedConvertedBytes += calculateConvertedBytes(photo, currentMode)
-                        processedReclaimedBytes += calculateReclaimedBytes(
-                            photo = photo,
-                            mode = currentMode,
-                            deleteOriginalAfterProcessing = deleteOriginalAfterProcessing
-                        )
+                    when (repository.processPhoto(photo, currentMode)) {
+                        ProcessPhotoOutcome.SUCCESS -> {
+                            convertedCount++
+                            successfulUris.add(photo.uri)
+                            photo.companionVideoUri?.let { successfulUris.add(it) }
+                            processedPhotoBytes += calculatePhotoBytes(photo)
+                            processedVideoBytes += calculateVideoBytes(photo)
+                            processedOriginalBytes += calculateOriginalBytes(photo)
+                            processedConvertedBytes += calculateConvertedBytes(photo, currentMode)
+                            processedReclaimedBytes += calculateReclaimedBytes(
+                                photo = photo,
+                                mode = currentMode,
+                                deleteOriginalAfterProcessing = deleteOriginalAfterProcessing
+                            )
+                        }
+                        ProcessPhotoOutcome.SKIPPED_ALREADY_TARGET -> {
+                            skippedCount++
+                        }
+                        ProcessPhotoOutcome.UNSUPPORTED_CODEC -> {
+                            unsupportedCodecCount++
+                        }
+                        ProcessPhotoOutcome.FAILED -> {
+                            failedCount++
+                        }
                     }
 
                     val stopRequested = _uiState.value.isStopRequested
@@ -359,12 +423,24 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
                 }
 
                 val deleteOriginalAfterProcessing = _uiState.value.deleteOriginalAfterProcessing
-                if (successfulUris.isNotEmpty() && deleteOriginalAfterProcessing) {
+                val requestedTrash = successfulUris.isNotEmpty() && deleteOriginalAfterProcessing
+                if (requestedTrash) {
                     pendingTrashUris = successfulUris.toList()
                     requestTrash(successfulUris, intentLauncher)
                 }
 
-                successfulUris.isNotEmpty() && deleteOriginalAfterProcessing
+                val hasNonSuccess = skippedCount > 0 || unsupportedCodecCount > 0 || failedCount > 0
+                if (hasNonSuccess || (batchMode.isConvertMode && convertedCount > 0 && !requestedTrash)) {
+                    completedSummary = BatchCompletionSummary(
+                        mode = batchMode,
+                        convertedCount = convertedCount,
+                        skippedCount = skippedCount,
+                        unsupportedCodecCount = unsupportedCodecCount,
+                        failedCount = failedCount
+                    )
+                }
+
+                requestedTrash
             }.onFailure { throwable ->
                 Log.e(tag, "Failed during processing", throwable)
             }.onSuccess { requestedTrash ->
@@ -388,7 +464,8 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
                     totalToProcess = 0,
                     selectedIds = emptySet(),
                     selectedReclaimedBytes = 0L,
-                    isConfirming = false
+                    isConfirming = false,
+                    batchCompletionSummary = completedSummary ?: it.batchCompletionSummary
                 )
             }
         }
@@ -476,7 +553,9 @@ class MotionPhotoViewModel(application: Application) : AndroidViewModel(applicat
         return when (mode) {
             MotionPhotoProcessingMode.PHOTO_ONLY -> photoBytes
             MotionPhotoProcessingMode.VIDEO_ONLY -> videoBytes
-            MotionPhotoProcessingMode.SPLIT_BOTH -> photoBytes + videoBytes
+            MotionPhotoProcessingMode.SPLIT_BOTH,
+            MotionPhotoProcessingMode.CONVERT_ANDROID_STANDARD,
+            MotionPhotoProcessingMode.CONVERT_APPLE_LIVE_PHOTO -> photoBytes + videoBytes
         }
     }
 }

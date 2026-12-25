@@ -7,14 +7,18 @@ import android.os.Environment
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.lsy223622.motionphotomanager.core.ConversionStatus
 import com.lsy223622.motionphotomanager.core.FileByteSource
 import com.lsy223622.motionphotomanager.core.FileChannelByteSource
+import com.lsy223622.motionphotomanager.core.MotionPhotoConverter
 import com.lsy223622.motionphotomanager.core.MotionPhotoFormat
 import com.lsy223622.motionphotomanager.core.MotionPhotoInspector
 import com.lsy223622.motionphotomanager.core.MotionPhotoProcessor
 import com.lsy223622.motionphotomanager.core.PairedLivePhotoParser
+import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoRepository
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -145,6 +149,159 @@ class MotionPhotoDeviceVerificationTest {
             }
         } finally {
             workDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun verifiesOnDeviceLosslessConversionToAndroidStandardAndAppleLivePhoto() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repo = MotionPhotoRepository(context)
+        val testPhotos = runBlocking { repo.fetchMotionPhotos(relativePathFilter = "MotionPhotoCompatTest") }
+        assumeTrue("No test fixtures found in MediaStore DCIM/MotionPhotoCompatTest", testPhotos.isNotEmpty())
+
+        val expectNativeGainMapNames = setOf(
+            "pixel_9_pro_xl_ultrahdr.jpg",
+            "samsung_jpeg_ultrahdr.jpg",
+            "samsung_heif_ultrahdr.heic",
+            "xiaomi_ultrahdr.jpg",
+            "oppo_coloros16_dualstream_ultrahdr.jpg"
+        )
+
+        val workDir = File(context.cacheDir, "device_convert_verify_out").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        try {
+            var androidConverted = 0
+            var appleConverted = 0
+
+            for (photo in testPhotos) {
+                openPhotoSources(context, photo) { stillSrc, companionSrc ->
+                    // 1. Convert to Android Standard (Google Motion Photo 1.0)
+                    val androidOutFile = File(workDir, "android_${photo.name}")
+                    val androidStatus = androidOutFile.outputStream().use { out ->
+                        MotionPhotoConverter.convertToAndroidStandard(stillSrc, companionSrc, out)
+                    }
+                    if (photo.format == MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1) {
+                        assertEquals("${photo.name}: already Android Standard must skip", ConversionStatus.SKIPPED_ALREADY_TARGET, androidStatus)
+                    } else {
+                        assertEquals("${photo.name}: convertToAndroidStandard must succeed", ConversionStatus.CONVERTED, androidStatus)
+                        androidConverted++
+
+                        val meta = FileByteSource(androidOutFile).use { MotionPhotoInspector.inspect(it) }
+                        assertNotNull("${photo.name}: Android Standard output must re-detect", meta)
+                        assertEquals(MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1, meta!!.format)
+                        assertEquals(photo.stillContainer, meta.stillContainer)
+                        assertNotNull(meta.videoSpan)
+
+                        val bmp = BitmapFactory.decodeFile(androidOutFile.absolutePath)
+                        assertNotNull("${photo.name}: Android Standard output must decode", bmp)
+                        bmp!!
+                        val nativeGm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) bmp.hasGainmap() else false
+                        assertTrue(bmp.width > 0 && bmp.height > 0)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && photo.name in expectNativeGainMapNames) {
+                            assertTrue("${photo.name}: Android Standard output must keep native Ultra HDR GainMap!", nativeGm)
+                        }
+                        bmp.recycle()
+
+                        val extractedVid = File(workDir, "android_vid_${photo.name}.${meta.videoContainer.extension}")
+                        FileByteSource(androidOutFile).use { outSrc ->
+                            extractedVid.outputStream().use { vOut ->
+                                assertTrue(MotionPhotoProcessor.extractVideo(outSrc, meta, vOut))
+                            }
+                        }
+                        val (durMs, vw, vh) = probeVideoPlayback(extractedVid.absolutePath)
+                        Log.i(tag, "Convert->Android OK: ${photo.name} | nativeGm=$nativeGm | video=${durMs}ms ${vw}x${vh}")
+                        assertTrue("${photo.name}: Android Standard video must play", durMs > 0L && vw > 0 && vh > 0)
+                    }
+
+                    // 2. Convert to Apple Live Photo (paired still + QuickTime MOV)
+                    val appleStillFile = File(workDir, "apple_${photo.name}")
+                    val appleMovFile = File(workDir, "apple_${photo.name}.mov")
+                    val appleStatus = appleStillFile.outputStream().use { stillOut ->
+                        appleMovFile.outputStream().use { movOut ->
+                            MotionPhotoConverter.convertToAppleLivePhoto(stillSrc, companionSrc, stillOut, movOut)
+                        }
+                    }
+                    if (photo.format == MotionPhotoFormat.APPLE_PAIRED) {
+                        assertEquals("${photo.name}: already Apple Live Photo must skip", ConversionStatus.SKIPPED_ALREADY_TARGET, appleStatus)
+                    } else {
+                        assertEquals("${photo.name}: convertToAppleLivePhoto must succeed", ConversionStatus.CONVERTED, appleStatus)
+                        appleConverted++
+
+                        val stillProbe = FileByteSource(appleStillFile).use { PairedLivePhotoParser.inspectStill(it) }
+                        val videoProbe = FileByteSource(appleMovFile).use { PairedLivePhotoParser.inspectVideo(it) }
+                        assertNotNull("${photo.name}: Apple still must inspect as APPLE_PAIRED", stillProbe)
+                        assertNotNull("${photo.name}: Apple MOV must inspect as APPLE_PAIRED", videoProbe)
+                        assertEquals(MotionPhotoFormat.APPLE_PAIRED, stillProbe!!.format)
+                        assertEquals(MotionPhotoFormat.APPLE_PAIRED, videoProbe!!.format)
+                        assertEquals("${photo.name}: Apple pairing UUID must match", stillProbe.pairingId, videoProbe.pairingId)
+
+                        val bmp = BitmapFactory.decodeFile(appleStillFile.absolutePath)
+                        assertNotNull("${photo.name}: Apple paired still must decode", bmp)
+                        bmp!!
+                        val nativeGm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) bmp.hasGainmap() else false
+                        assertTrue(bmp.width > 0 && bmp.height > 0)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && photo.name in expectNativeGainMapNames) {
+                            assertTrue("${photo.name}: Apple paired still must keep native Ultra HDR GainMap!", nativeGm)
+                        }
+                        bmp.recycle()
+
+                        val (durMs, vw, vh) = probeVideoPlayback(appleMovFile.absolutePath)
+                        Log.i(tag, "Convert->Apple OK: ${photo.name} | uuid=${stillProbe.pairingId} | nativeGm=$nativeGm | mov=${durMs}ms ${vw}x${vh}")
+                        assertTrue("${photo.name}: Apple remuxed MOV must play", durMs > 0L && vw > 0 && vh > 0)
+                    }
+                }
+            }
+
+            Log.i(tag, "On-device conversion summary: androidConverted=$androidConverted, appleConverted=$appleConverted")
+            assertTrue("Expected at least 5 Android conversions", androidConverted >= 5)
+            assertTrue("Expected at least 8 Apple conversions", appleConverted >= 8)
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    private fun openPhotoSources(
+        context: android.content.Context,
+        photo: MotionPhoto,
+        block: (stillSrc: FileChannelByteSource, companionSrc: FileChannelByteSource?) -> Unit
+    ) {
+        val stillAfd = context.contentResolver.openAssetFileDescriptor(photo.uri, "r")!!
+        stillAfd.use { sAfd ->
+            sAfd.createInputStream().use { sFis ->
+                val sLen = if (sAfd.length > 0L) sAfd.length else sFis.channel.size()
+                FileChannelByteSource(sFis.channel, sLen).use { stillSrc ->
+                    val compUri = photo.companionVideoUri
+                    if (compUri != null) {
+                        val compAfd = context.contentResolver.openAssetFileDescriptor(compUri, "r")!!
+                        compAfd.use { cAfd ->
+                            cAfd.createInputStream().use { cFis ->
+                                val cLen = if (cAfd.length > 0L) cAfd.length else cFis.channel.size()
+                                FileChannelByteSource(cFis.channel, cLen).use { compSrc ->
+                                    block(stillSrc, compSrc)
+                                }
+                            }
+                        }
+                    } else {
+                        block(stillSrc, null)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun probeVideoPlayback(path: String): Triple<Long, Int, Int> {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val vWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val vHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            Triple(durationMs, vWidth, vHeight)
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 }

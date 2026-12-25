@@ -14,12 +14,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,6 +53,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -97,6 +104,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
+import com.lsy223622.motionphotomanager.data.MotionPhotoWorkMode
 import com.lsy223622.motionphotomanager.ui.MotionPhotoViewModel
 import com.lsy223622.motionphotomanager.ui.PhotoSortMode
 import com.lsy223622.motionphotomanager.ui.components.BottomFloatingConsole
@@ -276,6 +284,41 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                LaunchedEffect(uiState.batchCompletionSummary) {
+                    val summary = uiState.batchCompletionSummary ?: return@LaunchedEffect
+                    val message = if (summary.convertedCount == 0 &&
+                        summary.skippedCount > 0 &&
+                        summary.unsupportedCodecCount == 0 &&
+                        summary.failedCount == 0
+                    ) {
+                        context.getString(R.string.batch_summary_all_skipped, summary.skippedCount)
+                    } else {
+                        buildList {
+                            if (summary.convertedCount > 0) {
+                                add(context.getString(R.string.batch_summary_converted, summary.convertedCount))
+                            }
+                            if (summary.skippedCount > 0) {
+                                add(context.getString(R.string.batch_summary_skipped, summary.skippedCount))
+                            }
+                            if (summary.unsupportedCodecCount > 0) {
+                                add(
+                                    context.getString(
+                                        R.string.batch_summary_unsupported_codec,
+                                        summary.unsupportedCodecCount
+                                    )
+                                )
+                            }
+                            if (summary.failedCount > 0) {
+                                add(context.getString(R.string.batch_summary_failed, summary.failedCount))
+                            }
+                        }.joinToString("，")
+                    }
+                    if (message.isNotEmpty()) {
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    }
+                    viewModel.consumeBatchSummary()
+                }
+
                 fun openPhotoPreview(photo: MotionPhoto) {
                     val activeClosing = closingFlight
                     if (activeClosing != null && activeClosing.photo.id == photo.id) {
@@ -308,9 +351,11 @@ class MainActivity : ComponentActivity() {
                             HomeTopBar(
                                 photoCount = uiState.photos.size,
                                 isInitialScanLoading = uiState.isLoading && uiState.photos.isEmpty(),
+                                workMode = uiState.workMode,
                                 selectedMode = uiState.processingMode,
                                 sortMode = uiState.sortMode,
                                 deleteOriginalAfterProcessing = uiState.deleteOriginalAfterProcessing,
+                                onWorkModeSelected = { viewModel.setWorkMode(it) },
                                 onModeSelected = { viewModel.setProcessingMode(it) },
                                 onSortModeSelected = { viewModel.setSortMode(it) },
                                 onDeleteOriginalChanged = {
@@ -439,9 +484,11 @@ class MainActivity : ComponentActivity() {
 private fun HomeTopBar(
     photoCount: Int,
     isInitialScanLoading: Boolean,
+    workMode: MotionPhotoWorkMode,
     selectedMode: MotionPhotoProcessingMode,
     sortMode: PhotoSortMode,
     deleteOriginalAfterProcessing: Boolean,
+    onWorkModeSelected: (MotionPhotoWorkMode) -> Unit,
     onModeSelected: (MotionPhotoProcessingMode) -> Unit,
     onSortModeSelected: (PhotoSortMode) -> Unit,
     onDeleteOriginalChanged: (Boolean) -> Unit
@@ -565,6 +612,14 @@ private fun HomeTopBar(
                             onClick = { isHelpVisible = false }
                         )
                         DropdownMenuItem(
+                            text = { Text(stringResource(R.string.convert_android_help)) },
+                            onClick = { isHelpVisible = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.convert_apple_help)) },
+                            onClick = { isHelpVisible = false }
+                        )
+                        DropdownMenuItem(
                             text = {
                                 Text(
                                     text = stringResource(R.string.processing_mode_delete_original_help),
@@ -612,8 +667,10 @@ private fun HomeTopBar(
             }
             Spacer(modifier = Modifier.height(8.dp))
             HomeActionOptionsRow(
+                workMode = workMode,
                 selectedMode = selectedMode,
                 deleteOriginalAfterProcessing = deleteOriginalAfterProcessing,
+                onWorkModeSelected = onWorkModeSelected,
                 onModeSelected = onModeSelected,
                 onDeleteOriginalChanged = onDeleteOriginalChanged
             )
@@ -802,31 +859,150 @@ private fun SortModeBadgeIcon(
 
 @Composable
 private fun HomeActionOptionsRow(
+    workMode: MotionPhotoWorkMode,
     selectedMode: MotionPhotoProcessingMode,
     deleteOriginalAfterProcessing: Boolean,
+    onWorkModeSelected: (MotionPhotoWorkMode) -> Unit,
     onModeSelected: (MotionPhotoProcessingMode) -> Unit,
     onDeleteOriginalChanged: (Boolean) -> Unit
 ) {
-    val optionLabels = listOf(
+    var isWorkModeMenuExpanded by remember { mutableStateOf(false) }
+
+    val extractOptions = listOf(
         MotionPhotoProcessingMode.PHOTO_ONLY to stringResource(R.string.retain_photo),
         MotionPhotoProcessingMode.VIDEO_ONLY to stringResource(R.string.retain_video),
         MotionPhotoProcessingMode.SPLIT_BOTH to stringResource(R.string.retain_photo_and_video)
     )
+    val convertOptions = listOf(
+        MotionPhotoProcessingMode.CONVERT_ANDROID_STANDARD to stringResource(R.string.convert_target_android),
+        MotionPhotoProcessingMode.CONVERT_APPLE_LIVE_PHOTO to stringResource(R.string.convert_target_apple)
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(modifier = Modifier.padding(end = 6.dp)) {
+            Row(
+                modifier = Modifier
+                    .clip(ContinuousRoundedRectangle(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+                    .clickable { isWorkModeMenuExpanded = true }
+                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when (workMode) {
+                        MotionPhotoWorkMode.EXTRACT -> stringResource(R.string.work_mode_extract)
+                        MotionPhotoWorkMode.CONVERT -> stringResource(R.string.work_mode_convert)
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            DropdownMenu(
+                expanded = isWorkModeMenuExpanded,
+                onDismissRequest = { isWorkModeMenuExpanded = false }
+            ) {
+                val workModes = listOf(
+                    MotionPhotoWorkMode.EXTRACT to R.string.work_mode_extract,
+                    MotionPhotoWorkMode.CONVERT to R.string.work_mode_convert
+                )
+                workModes.forEach { (optionWorkMode, labelRes) ->
+                    val isSelected = workMode == optionWorkMode
+                    DropdownMenuItem(
+                        text = { Text(stringResource(labelRes)) },
+                        trailingIcon = {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        },
+                        onClick = {
+                            onWorkModeSelected(optionWorkMode)
+                            isWorkModeMenuExpanded = false
+                        }
+                    )
+                }
+            }
+        }
+
+        AnimatedContent(
+            targetState = workMode,
+            transitionSpec = {
+                (fadeIn(tween(durationMillis = 200)) + scaleIn(
+                    initialScale = 0.96f,
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                )) togetherWith (fadeOut(tween(durationMillis = 130)) + scaleOut(
+                    targetScale = 0.96f,
+                    animationSpec = tween(durationMillis = 130)
+                ))
+            },
+            label = "WorkModeOptionsPill"
+        ) { targetWorkMode ->
+            val options = when (targetWorkMode) {
+                MotionPhotoWorkMode.EXTRACT -> extractOptions
+                MotionPhotoWorkMode.CONVERT -> convertOptions
+            }
+            SlidingModePillSelector(
+                optionLabels = options,
+                selectedMode = selectedMode,
+                onModeSelected = onModeSelected
+            )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularToggleCheckbox(
+                checked = deleteOriginalAfterProcessing,
+                onCheckedChange = onDeleteOriginalChanged
+            )
+            Text(
+                text = stringResource(R.string.delete_original_file),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun SlidingModePillSelector(
+    optionLabels: List<Pair<MotionPhotoProcessingMode, String>>,
+    selectedMode: MotionPhotoProcessingMode,
+    onModeSelected: (MotionPhotoProcessingMode) -> Unit
+) {
     val density = LocalDensity.current
     val selectorHorizontalInset = 4.dp
     val selectorVerticalInset = 4.dp
     val selectedIndex = optionLabels.indexOfFirst { it.first == selectedMode }.coerceAtLeast(0)
-    val optionMetrics = remember {
+    val optionMetrics = remember(optionLabels.size) {
         mutableStateListOf<OptionMetric>().apply {
             repeat(optionLabels.size) {
                 add(OptionMetric(0.dp, 0.dp))
             }
         }
     }
-    var selectorRootOffset by remember { mutableStateOf(0.dp) }
+    var selectorRootOffset by remember(optionLabels.size) { mutableStateOf(0.dp) }
     val selectedMetric = optionMetrics.getOrNull(selectedIndex) ?: OptionMetric(0.dp, 0.dp)
     val hasMeasuredOptions = optionMetrics.all { it.width > 0.dp }
-    var enableIndicatorAnimation by remember { mutableStateOf(false) }
+    var enableIndicatorAnimation by remember(optionLabels.size) { mutableStateOf(false) }
 
     LaunchedEffect(hasMeasuredOptions) {
         if (hasMeasuredOptions && !enableIndicatorAnimation) {
@@ -855,121 +1031,99 @@ private fun HomeActionOptionsRow(
         selectedMetric.width
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
+    Box(
+        modifier = Modifier
+            .wrapContentWidth()
+            .height(44.dp)
+            .clip(ContinuousRoundedRectangle(22.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f))
+            .onGloballyPositioned { coordinates ->
+                selectorRootOffset = with(density) { coordinates.positionInRoot().x.toDp() }
+            }
     ) {
-        Text(
-            text = stringResource(R.string.retain_prefix),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(end = 8.dp)
-        )
+        if (indicatorWidth > 0.dp) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .offset(x = indicatorOffset)
+                    .width(indicatorWidth)
+                    .height(44.dp - selectorVerticalInset * 2)
+                    .clip(ContinuousRoundedRectangle(18.dp))
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+        }
 
-        Box(
+        Row(
             modifier = Modifier
-                .wrapContentWidth()
-                .height(44.dp)
-                .clip(ContinuousRoundedRectangle(22.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f))
-                .onGloballyPositioned { coordinates ->
-                    selectorRootOffset = with(density) { coordinates.positionInRoot().x.toDp() }
-                }
+                .fillMaxHeight()
+                .padding(horizontal = selectorHorizontalInset, vertical = selectorVerticalInset),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (indicatorWidth > 0.dp) {
+            optionLabels.forEachIndexed { index, (mode, label) ->
+                val interactionSource = remember { MutableInteractionSource() }
+                val optionMetric = optionMetrics[index]
+                val overlayStartPx = with(density) {
+                    (indicatorOffset - optionMetric.offset).toPx()
+                }
+                val overlayEndPx = with(density) {
+                    (indicatorOffset + indicatorWidth - optionMetric.offset).toPx()
+                }
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .offset(x = indicatorOffset)
-                        .width(indicatorWidth)
-                        .height(44.dp - selectorVerticalInset * 2)
-                        .clip(ContinuousRoundedRectangle(18.dp))
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .padding(horizontal = selectorHorizontalInset, vertical = selectorVerticalInset),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                optionLabels.forEachIndexed { index, (mode, label) ->
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val optionMetric = optionMetrics[index]
-                    val overlayStartPx = with(density) {
-                        (indicatorOffset - optionMetric.offset).toPx()
-                    }
-                    val overlayEndPx = with(density) {
-                        (indicatorOffset + indicatorWidth - optionMetric.offset).toPx()
+                        .fillMaxHeight()
+                        .onGloballyPositioned { coordinates ->
+                            optionMetrics[index] = OptionMetric(
+                                offset = with(density) {
+                                    (coordinates.positionInRoot().x.toDp() - selectorRootOffset)
+                                },
+                                width = with(density) { coordinates.size.width.toDp() }
+                            )
+                        }
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null
+                        ) { onModeSelected(mode) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     Box(
                         modifier = Modifier
-                            .fillMaxHeight()
-                            .onGloballyPositioned { coordinates ->
-                                optionMetrics[index] = OptionMetric(
-                                    offset = with(density) {
-                                        (coordinates.positionInRoot().x.toDp() - selectorRootOffset)
-                                    },
-                                    width = with(density) { coordinates.size.width.toDp() }
-                                )
-                            }
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null
-                            ) { onModeSelected(mode) },
+                            .matchParentSize()
+                            .drawWithContent {
+                                val left = overlayStartPx.coerceIn(0f, size.width)
+                                val right = overlayEndPx.coerceIn(0f, size.width)
+                                if (right > left) {
+                                    clipRect(left = left, right = right) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .drawWithContent {
-                                    val left = overlayStartPx.coerceIn(0f, size.width)
-                                    val right = overlayEndPx.coerceIn(0f, size.width)
-                                    if (right > left) {
-                                        clipRect(left = left, right = right) {
-                                            this@drawWithContent.drawContent()
-                                        }
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(horizontal = 12.dp)
-                            )
-                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        )
                     }
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CircularToggleCheckbox(
-                checked = deleteOriginalAfterProcessing,
-                onCheckedChange = onDeleteOriginalChanged
-            )
-            Text(
-                text = stringResource(R.string.delete_original_file),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
         }
     }
 }

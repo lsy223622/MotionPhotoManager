@@ -13,7 +13,10 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.lsy223622.motionphotomanager.core.ByteSource
 import com.lsy223622.motionphotomanager.core.CachedHeadTailByteSource
+import com.lsy223622.motionphotomanager.core.ConversionStatus
+import com.lsy223622.motionphotomanager.core.ConversionTarget
 import com.lsy223622.motionphotomanager.core.FileChannelByteSource
+import com.lsy223622.motionphotomanager.core.MotionPhotoConverter
 import com.lsy223622.motionphotomanager.core.MotionPhotoFormat
 import com.lsy223622.motionphotomanager.core.MotionPhotoInspector
 import com.lsy223622.motionphotomanager.core.MotionPhotoMetadata
@@ -32,6 +35,13 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Collections
+
+enum class ProcessPhotoOutcome {
+    SUCCESS,
+    SKIPPED_ALREADY_TARGET,
+    UNSUPPORTED_CODEC,
+    FAILED
+}
 
 class MotionPhotoRepository(private val context: Context) {
     private val tag = "MotionPhotoRepository"
@@ -465,8 +475,28 @@ class MotionPhotoRepository(private val context: Context) {
     suspend fun processPhoto(
         photo: MotionPhoto,
         mode: MotionPhotoProcessingMode
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): ProcessPhotoOutcome = withContext(Dispatchers.IO) {
         try {
+            val conversionTarget = mode.conversionTarget
+            if (conversionTarget != null) {
+                if (MotionPhotoConverter.isAlreadyTarget(photo.format, conversionTarget)) {
+                    return@withContext ProcessPhotoOutcome.SKIPPED_ALREADY_TARGET
+                }
+                val sourceRelativePath = querySourceRelativePath(photo.uri)
+                val originalUri = runCatching { MediaStore.setRequireOriginal(photo.uri) }
+                    .getOrDefault(photo.uri)
+                val originalVideoUri = photo.companionVideoUri?.let { compUri ->
+                    runCatching { MediaStore.setRequireOriginal(compUri) }.getOrDefault(compUri)
+                }
+                return@withContext convertPhoto(
+                    photo = photo,
+                    stillSourceUri = originalUri,
+                    videoSourceUri = originalVideoUri,
+                    target = conversionTarget,
+                    relativePath = sourceRelativePath
+                )
+            }
+
             val sourceRelativePath = querySourceRelativePath(photo.uri)
             val originalUri = runCatching { MediaStore.setRequireOriginal(photo.uri) }
                 .getOrDefault(photo.uri)
@@ -474,27 +504,124 @@ class MotionPhotoRepository(private val context: Context) {
             if (photo.companionVideoUri != null) {
                 val originalVideoUri = runCatching { MediaStore.setRequireOriginal(photo.companionVideoUri) }
                     .getOrDefault(photo.companionVideoUri)
-                return@withContext processPairedPhoto(
+                val ok = processPairedPhoto(
                     photo = photo,
                     stillSourceUri = originalUri,
                     videoSourceUri = originalVideoUri,
                     mode = mode,
                     relativePath = sourceRelativePath
                 )
+                return@withContext if (ok) ProcessPhotoOutcome.SUCCESS else ProcessPhotoOutcome.FAILED
             }
 
             openByteSource(originalUri)?.use { src ->
-                val meta = MotionPhotoInspector.inspect(src) ?: return@withContext false
-                return@withContext when (mode) {
+                val meta = MotionPhotoInspector.inspect(src) ?: return@withContext ProcessPhotoOutcome.FAILED
+                val ok = when (mode) {
                     MotionPhotoProcessingMode.PHOTO_ONLY -> exportSingleStill(photo, src, meta, sourceRelativePath)
                     MotionPhotoProcessingMode.VIDEO_ONLY -> exportSingleVideo(photo, src, meta, sourceRelativePath)
                     MotionPhotoProcessingMode.SPLIT_BOTH -> exportSingleBoth(photo, src, meta, sourceRelativePath)
+                    MotionPhotoProcessingMode.CONVERT_ANDROID_STANDARD,
+                    MotionPhotoProcessingMode.CONVERT_APPLE_LIVE_PHOTO -> false
                 }
-            } ?: false
+                return@withContext if (ok) ProcessPhotoOutcome.SUCCESS else ProcessPhotoOutcome.FAILED
+            } ?: ProcessPhotoOutcome.FAILED
         } catch (e: Exception) {
             Log.e(tag, "Error processing photo ${photo.uri}", e)
-            false
+            ProcessPhotoOutcome.FAILED
         }
+    }
+
+    private fun convertPhoto(
+        photo: MotionPhoto,
+        stillSourceUri: Uri,
+        videoSourceUri: Uri?,
+        target: ConversionTarget,
+        relativePath: String?
+    ): ProcessPhotoOutcome {
+        val stillSrc = openByteSource(stillSourceUri) ?: return ProcessPhotoOutcome.FAILED
+        val companionSrc = if (videoSourceUri != null) {
+            openByteSource(videoSourceUri) ?: run {
+                stillSrc.close()
+                return ProcessPhotoOutcome.FAILED
+            }
+        } else {
+            null
+        }
+
+        return stillSrc.use { sSrc ->
+            try {
+                when (target) {
+                    ConversionTarget.ANDROID_STANDARD -> {
+                        val targetUri = createPendingImage(
+                            displayName = MotionPhotoNaming.buildAndroidMotionPhotoName(photo.name, photo.stillContainer),
+                            mimeType = photo.stillContainer.mimeType,
+                            photo = photo,
+                            relativePath = relativePath
+                        ) ?: return ProcessPhotoOutcome.FAILED
+
+                        val status = context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                            MotionPhotoConverter.convertToAndroidStandard(sSrc, companionSrc, out)
+                        } ?: ConversionStatus.FAILED
+
+                        if (status == ConversionStatus.CONVERTED && publishPendingImage(targetUri)) {
+                            ProcessPhotoOutcome.SUCCESS
+                        } else {
+                            context.contentResolver.delete(targetUri, null, null)
+                            status.toOutcome()
+                        }
+                    }
+
+                    ConversionTarget.APPLE_LIVE_PHOTO -> {
+                        val stillUri = createPendingImage(
+                            displayName = MotionPhotoNaming.buildAppleLiveStillName(photo.name, photo.stillContainer),
+                            mimeType = photo.stillContainer.mimeType,
+                            photo = photo,
+                            relativePath = relativePath
+                        ) ?: return ProcessPhotoOutcome.FAILED
+                        val videoUri = createPendingVideo(
+                            displayName = MotionPhotoNaming.buildAppleLiveVideoName(photo.name),
+                            mimeType = VideoContainerType.QUICKTIME.mimeType,
+                            photo = photo,
+                            relativePath = relativePath
+                        ) ?: run {
+                            context.contentResolver.delete(stillUri, null, null)
+                            return ProcessPhotoOutcome.FAILED
+                        }
+
+                        val status = context.contentResolver.openOutputStream(stillUri)?.use { stillOut ->
+                            context.contentResolver.openOutputStream(videoUri)?.use { movOut ->
+                                MotionPhotoConverter.convertToAppleLivePhoto(
+                                    stillSource = sSrc,
+                                    companionVideoSource = companionSrc,
+                                    stillOutput = stillOut,
+                                    movOutput = movOut
+                                )
+                            }
+                        } ?: ConversionStatus.FAILED
+
+                        if (status == ConversionStatus.CONVERTED &&
+                            publishPendingImage(stillUri) &&
+                            publishPendingVideo(videoUri)
+                        ) {
+                            ProcessPhotoOutcome.SUCCESS
+                        } else {
+                            context.contentResolver.delete(stillUri, null, null)
+                            context.contentResolver.delete(videoUri, null, null)
+                            status.toOutcome()
+                        }
+                    }
+                }
+            } finally {
+                runCatching { companionSrc?.close() }
+            }
+        }
+    }
+
+    private fun ConversionStatus.toOutcome(): ProcessPhotoOutcome = when (this) {
+        ConversionStatus.CONVERTED -> ProcessPhotoOutcome.FAILED // publish failed
+        ConversionStatus.SKIPPED_ALREADY_TARGET -> ProcessPhotoOutcome.SKIPPED_ALREADY_TARGET
+        ConversionStatus.UNSUPPORTED_CODEC -> ProcessPhotoOutcome.UNSUPPORTED_CODEC
+        ConversionStatus.FAILED -> ProcessPhotoOutcome.FAILED
     }
 
     private fun processPairedPhoto(
@@ -534,6 +661,8 @@ class MotionPhotoRepository(private val context: Context) {
                     false
                 }
             }
+            MotionPhotoProcessingMode.CONVERT_ANDROID_STANDARD,
+            MotionPhotoProcessingMode.CONVERT_APPLE_LIVE_PHOTO -> false
         }
     }
 

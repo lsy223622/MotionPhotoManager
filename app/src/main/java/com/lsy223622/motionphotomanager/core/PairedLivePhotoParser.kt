@@ -152,7 +152,25 @@ object PairedLivePhotoParser {
         source: ByteSource,
         container: StillContainerType
     ): Pair<String, Boolean>? {
-        // Check 64KB cached head window first to avoid extra syscalls on non-Apple photos
+        if (container == StillContainerType.HEIC) {
+            // Authoritatively read the active `Exif` item via `iloc` (handles both meta-before-mdat
+            // and mdat-before-meta HEICs, and avoids stale orphaned Exif bytes after rewrites).
+            val exifItem = HeicMetadataRewriter.readPrimaryExifItem(source) ?: return null
+            val exifMn = indexOfBytes(exifItem.rawBlob, APPLE_MAKERNOTE_HEADER, 0)
+            if (exifMn < 0 || exifMn + 18 > exifItem.rawBlob.size) return null
+            val uuid = readAppleMakerNoteTag17(exifItem.rawBlob, exifMn) ?: return null
+            val boxes = IsoBmffScanner.listTopLevelBoxes(source)
+            val metaBox = boxes.firstOrNull { it.type == "meta" }
+            val metaAscii = metaBox?.let {
+                String(source.readBytes(it.offset, minOf(it.size, 256L * 1024L).toInt()), StandardCharsets.ISO_8859_1)
+            }.orEmpty()
+            val hasGm = metaAscii.contains("tmap") ||
+                metaAscii.contains("hdrgainmap", ignoreCase = true) ||
+                metaAscii.contains("hdrgm:")
+            return uuid to hasGm
+        }
+
+        // JPEG: check 64KB cached head window first to avoid extra syscalls on non-Apple photos
         val fastLen = minOf(64L * 1024L, source.length).toInt()
         val fastHead = source.readBytes(0L, fastLen)
         var head = fastHead
@@ -166,32 +184,11 @@ object PairedLivePhotoParser {
                 mnStart = indexOfBytes(head, APPLE_MAKERNOTE_HEADER, 0)
             }
         }
-        if (mnStart < 0 && container == StillContainerType.HEIC) {
-            // Handle mdat-before-meta HEIC (e.g. Samsung/converted HEIC) where Exif item sits beyond 64KB
-            val exifItem = HeicMetadataRewriter.readPrimaryExifItem(source)
-            if (exifItem != null) {
-                val exifMn = indexOfBytes(exifItem.rawBlob, APPLE_MAKERNOTE_HEADER, 0)
-                if (exifMn >= 0 && exifMn + 18 <= exifItem.rawBlob.size) {
-                    val uuid = readAppleMakerNoteTag17(exifItem.rawBlob, exifMn)
-                    if (uuid != null) {
-                        val boxes = IsoBmffScanner.listTopLevelBoxes(source)
-                        val metaBox = boxes.firstOrNull { it.type == "meta" }
-                        val metaAscii = metaBox?.let {
-                            String(source.readBytes(it.offset, minOf(it.size, 256L * 1024L).toInt()), StandardCharsets.ISO_8859_1)
-                        }.orEmpty()
-                        val hasGm = metaAscii.contains("tmap") || metaAscii.contains("HDRGainMap") || metaAscii.contains("hdrgm:")
-                        return uuid to hasGm
-                    }
-                }
-            }
-        }
         if (mnStart < 0 || mnStart + 18 > head.size) return null
 
         val uuid = readAppleMakerNoteTag17(head, mnStart) ?: return null
         val headAscii = String(head, StandardCharsets.ISO_8859_1)
-        val hasGainMap = headAscii.contains("HDRGainMap") ||
-            headAscii.contains("hdrgm:") ||
-            (container == StillContainerType.HEIC && headAscii.contains("tmap"))
+        val hasGainMap = headAscii.contains("HDRGainMap") || headAscii.contains("hdrgm:")
         return uuid to hasGainMap
     }
 

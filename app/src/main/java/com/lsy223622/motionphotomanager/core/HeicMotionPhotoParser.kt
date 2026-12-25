@@ -57,7 +57,9 @@ object HeicMotionPhotoParser {
             if (box.type == "meta") {
                 val metaLen = minOf(box.size, 256L * 1024L).toInt()
                 val metaBytes = source.readBytes(box.offset, metaLen)
-                if (indexOfBytes(metaBytes, TMAP_BYTES, 0) >= 0) {
+                if (indexOfBytes(metaBytes, TMAP_BYTES, 0) >= 0 ||
+                    String(metaBytes, StandardCharsets.ISO_8859_1).contains("hdrgainmap", ignoreCase = true)
+                ) {
                     hasTmap = true
                 }
                 findXmpSpansInBuffer(metaBytes, box.offset, xmpSpans, xmpBlocks)
@@ -76,7 +78,9 @@ object HeicMotionPhotoParser {
         }
 
         val xmpMeta = JpegStructureScanner.parseXmp(xmpBlocks)
-        val hasHdrGainMap = hasTmap || xmpBlocks.any { it.contains("hdrgm:") }
+        val hasHdrGainMap = hasTmap || xmpBlocks.any {
+            it.contains("hdrgm:") || it.contains("hdrgainmap", ignoreCase = true)
+        }
         val format = if (sefdBox != null) MotionPhotoFormat.SAMSUNG_HEIC else MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1
 
         // Only sanitize XMP spans that actually contain MotionPhoto/MicroVideo declarations (never touch pure hdrgm XMP!)

@@ -112,6 +112,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.lsy223622.motionphotomanager.R
+import com.lsy223622.motionphotomanager.core.MotionPhotoFormat
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.ui.UiState
@@ -182,7 +183,7 @@ fun BottomFloatingConsole(
     val currentOnDragDetails by rememberUpdatedState(onDragDetails)
     val currentOnSettleDetails by rememberUpdatedState(onSettleDetails)
     val extraDetailsCache = remember { mutableStateMapOf<Long, PhotoExtraDetails>() }
-    val detailsContentHeight = 336.dp
+    val detailsContentHeight = 360.dp
     val detailsExtraHeight = detailsContentHeight + if (showExpandedConsole) 0.dp else navBarBottom
     val targetExpandedDetailsHeightPx = with(density) {
         ((if (showExpandedConsole) 68.dp else 0.dp) + detailsContentHeight + navBarBottom).roundToPx()
@@ -380,6 +381,8 @@ fun BottomFloatingConsole(
         MotionPhotoProcessingMode.PHOTO_ONLY -> stringResource(R.string.action_remove_motion)
         MotionPhotoProcessingMode.VIDEO_ONLY -> stringResource(R.string.action_extract_motion)
         MotionPhotoProcessingMode.SPLIT_BOTH -> stringResource(R.string.action_split_motion)
+        MotionPhotoProcessingMode.CONVERT_ANDROID_STANDARD,
+        MotionPhotoProcessingMode.CONVERT_APPLE_LIVE_PHOTO -> stringResource(R.string.action_convert_motion)
     }
     val processingThumbnailIndicatorColor = MaterialTheme.colorScheme.primary
 
@@ -1082,7 +1085,9 @@ private fun calculateConvertedBytes(
     return when (mode) {
         MotionPhotoProcessingMode.PHOTO_ONLY -> photoBytes
         MotionPhotoProcessingMode.VIDEO_ONLY -> videoBytes
-        MotionPhotoProcessingMode.SPLIT_BOTH -> photoBytes + videoBytes
+        MotionPhotoProcessingMode.SPLIT_BOTH,
+        MotionPhotoProcessingMode.CONVERT_ANDROID_STANDARD,
+        MotionPhotoProcessingMode.CONVERT_APPLE_LIVE_PHOTO -> photoBytes + videoBytes
     }
 }
 
@@ -1261,6 +1266,20 @@ private fun PhotoDetailsContent(
         null
     }
     val shootLocationDisplay = extraDetails.locationName ?: coordinatesText
+    val formatBaseLabel = when (photo.format) {
+        MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1 -> stringResource(R.string.format_google_motion_photo_v1)
+        MotionPhotoFormat.GOOGLE_MICRO_VIDEO_V1 -> stringResource(R.string.format_google_micro_video_v1)
+        MotionPhotoFormat.SAMSUNG_SEF_JPEG -> stringResource(R.string.format_samsung_sef_jpeg)
+        MotionPhotoFormat.SAMSUNG_HEIC -> stringResource(R.string.format_samsung_heic)
+        MotionPhotoFormat.OPPO_OLIVE_JPEG -> stringResource(R.string.format_oppo_olive_jpeg)
+        MotionPhotoFormat.VIVO_SINGLE_JPEG -> stringResource(R.string.format_vivo_single_jpeg)
+        MotionPhotoFormat.VIVO_PAIRED -> stringResource(R.string.format_vivo_paired)
+        MotionPhotoFormat.HUAWEI_LIVE_JPEG -> stringResource(R.string.format_huawei_live_jpeg)
+        MotionPhotoFormat.HONOR_LIVE_JPEG -> stringResource(R.string.format_honor_live_jpeg)
+        MotionPhotoFormat.MEIZU_LEGACY_JPEG -> stringResource(R.string.format_meizu_legacy_jpeg)
+        MotionPhotoFormat.APPLE_PAIRED -> stringResource(R.string.format_apple_paired)
+    }
+    val formatDisplayText = if (photo.hasGainMap) "$formatBaseLabel · Ultra HDR" else formatBaseLabel
 
     Column(
         modifier = modifier,
@@ -1309,6 +1328,10 @@ private fun PhotoDetailsContent(
                 label = stringResource(R.string.detail_file_name),
                 value = photo.name,
                 maxLines = 2
+            )
+            DetailMetadataRow(
+                label = stringResource(R.string.detail_format),
+                value = formatDisplayText
             )
             DetailMetadataRow(
                 label = stringResource(R.string.detail_date_taken),
