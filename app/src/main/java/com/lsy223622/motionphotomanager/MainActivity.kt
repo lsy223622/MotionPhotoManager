@@ -684,7 +684,7 @@ private fun HomeTopBar(
                         Row(
                             modifier = Modifier
                                 .clip(ContinuousRoundedRectangle(14.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f))
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f))
                                 .clickable { isWorkModeMenuExpanded = true }
                                 .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1185,7 +1185,7 @@ private fun SlidingModePillSelector(
             .wrapContentWidth()
             .height(44.dp)
             .clip(ContinuousRoundedRectangle(22.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f))
             .onGloballyPositioned { coordinates ->
                 selectorRootOffset = with(density) { coordinates.positionInRoot().x.toDp() }
             }
@@ -1385,7 +1385,7 @@ private fun CircularToggleCheckbox(
             .clip(CircleShape)
             .background(
                 if (checked) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.surfaceContainerHighest
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
             )
             .clickable { onCheckedChange(!checked) },
         contentAlignment = Alignment.Center

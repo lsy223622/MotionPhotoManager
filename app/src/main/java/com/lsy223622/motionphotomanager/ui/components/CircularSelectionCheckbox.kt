@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 enum class CircleCheckState {
@@ -25,7 +26,8 @@ enum class CircleCheckState {
 fun CircularSelectionCheckbox(
     state: CircleCheckState,
     onClick: (() -> Unit)?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    uncheckedColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
 ) {
     val isActive = state != CircleCheckState.Unchecked
     Box(
@@ -34,7 +36,7 @@ fun CircularSelectionCheckbox(
             .clip(CircleShape)
             .background(
                 if (isActive) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+                else uncheckedColor
             )
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
         contentAlignment = Alignment.Center

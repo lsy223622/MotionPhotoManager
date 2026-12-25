@@ -1459,7 +1459,8 @@ internal fun ClosingPhotoOverlay(
                     ) {
                         CircularSelectionCheckbox(
                             state = if (flight.isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
-                            onClick = null
+                            onClick = null,
+                            uncheckedColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
                         )
                     }
                 }
@@ -1603,7 +1604,8 @@ private fun PreviewTopBar(
                     ) {
                         CircularSelectionCheckbox(
                             state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
-                            onClick = { if (controlsEnabled) onToggleSelection() }
+                            onClick = { if (controlsEnabled) onToggleSelection() },
+                            uncheckedColor = Color.White.copy(alpha = 0.22f)
                         )
                     }
                 } else {
@@ -1637,7 +1639,8 @@ private fun PreviewTopBar(
                     ) {
                         CircularSelectionCheckbox(
                             state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
-                            onClick = null
+                            onClick = null,
+                            uncheckedColor = Color.White.copy(alpha = 0.22f)
                         )
                     }
                 }

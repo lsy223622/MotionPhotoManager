@@ -702,7 +702,8 @@ private fun PhotoGridItem(
         ) {
             CircularSelectionCheckbox(
                 state = if (isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
-                onClick = { onToggleSelection(photo.id) }
+                onClick = { onToggleSelection(photo.id) },
+                uncheckedColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
             )
         }
 
