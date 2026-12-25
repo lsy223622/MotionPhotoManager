@@ -43,6 +43,7 @@ fun FrostedBackdrop(
     overlayColor: Color,
     fallbackOverlayColor: Color = overlayColor.copy(alpha = (overlayColor.alpha + 0.22f).coerceAtMost(0.95f)),
     blurRadius: Dp = 24.dp,
+    invalidationKey: () -> Int = { 0 },
     modifier: Modifier = Modifier
 ) {
     val supportsRealtimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null
@@ -71,6 +72,9 @@ fun FrostedBackdrop(
                         clip = true
                     }
                     .drawBehind {
+                        // Read invalidationKey in draw phase so this frosted layer redraws
+                        // in lockstep with scrolling/content updates without recomposition.
+                        invalidationKey()
                         if (backdropLayer.size != IntSize.Zero) {
                             val pos = coords?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
                             translate(left = -pos.x, top = -pos.y) {

@@ -90,14 +90,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -125,6 +128,7 @@ import com.lsy223622.motionphotomanager.data.MotionPhotoWorkMode
 import com.lsy223622.motionphotomanager.ui.MotionPhotoViewModel
 import com.lsy223622.motionphotomanager.ui.PhotoSortMode
 import com.lsy223622.motionphotomanager.ui.components.BottomFloatingConsole
+import com.lsy223622.motionphotomanager.ui.components.FrostedBackdrop
 import com.lsy223622.motionphotomanager.ui.screen.ClosingPhotoFlight
 import com.lsy223622.motionphotomanager.ui.screen.ClosingPhotoOverlay
 import com.lsy223622.motionphotomanager.ui.screen.FlightLiveState
@@ -241,8 +245,18 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val boundsRegistry = remember { PhotoBoundsRegistry() }
+                val homeBackdropLayer = rememberGraphicsLayer()
                 val previewBackdropLayer = rememberGraphicsLayer()
                 val gridScrollState = rememberLazyListState()
+                var homeTopBarHeightPx by remember { mutableIntStateOf(0) }
+                val density = LocalDensity.current
+                val homeTopBarHeightDp = with(density) { homeTopBarHeightPx.toDp() }
+                val homeBackdropInvalidationKey: () -> Int = {
+                    gridScrollState.firstVisibleItemIndex * 10_000 +
+                        gridScrollState.firstVisibleItemScrollOffset +
+                        uiState.photos.size * 31 +
+                        uiState.selectedIds.size
+                }
                 val view = LocalView.current
                 val orderedPhotos = remember(uiState.photos, uiState.sortMode) {
                     when (uiState.sortMode) {
@@ -360,34 +374,16 @@ class MainActivity : ComponentActivity() {
                         .background(MaterialTheme.colorScheme.surface)
                         .onGloballyPositioned { boundsRegistry.updateRootCoordinates(it) }
                 ) {
-                    Scaffold(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .then(if (uiState.isProcessing) Modifier.blur(10.dp) else Modifier),
-                        containerColor = Color.Transparent,
-                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                        topBar = {
-                            HomeTopBar(
-                                photoCount = uiState.photos.size,
-                                isInitialScanLoading = uiState.isLoading && uiState.photos.isEmpty(),
-                                workMode = uiState.workMode,
-                                selectedMode = uiState.processingMode,
-                                sortMode = uiState.sortMode,
-                                deleteOriginalAfterProcessing = uiState.deleteOriginalAfterProcessing,
-                                onWorkModeSelected = { viewModel.setWorkMode(it) },
-                                onModeSelected = { viewModel.setProcessingMode(it) },
-                                onSortModeSelected = { viewModel.setSortMode(it) },
-                                onDeleteOriginalChanged = {
-                                    viewModel.setDeleteOriginalAfterProcessing(it)
-                                }
-                            )
-                        }
-                    ) { innerPadding ->
+                            .then(if (uiState.isProcessing) Modifier.blur(10.dp) else Modifier)
+                    ) {
                         if (uiState.photos.isEmpty() && !uiState.isLoading) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(innerPadding),
+                                    .padding(top = homeTopBarHeightDp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(stringResource(R.string.no_motion_photos_found), color = Color.Gray)
@@ -407,8 +403,10 @@ class MainActivity : ComponentActivity() {
                                 onSetSelection = { viewModel.setSelection(it) },
                                 onPreviewPhoto = { openPhotoPreview(it) },
                                 scrollState = gridScrollState,
+                                topContentPadding = homeTopBarHeightDp,
                                 bottomContentPadding = PhotoGridBottomClearance,
-                                modifier = Modifier.padding(innerPadding)
+                                backdropLayer = homeBackdropLayer,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
 
@@ -417,6 +415,29 @@ class MainActivity : ComponentActivity() {
                                 CircularProgressIndicator()
                             }
                         }
+
+                        HomeTopBar(
+                            photoCount = uiState.photos.size,
+                            isInitialScanLoading = uiState.isLoading && uiState.photos.isEmpty(),
+                            workMode = uiState.workMode,
+                            selectedMode = uiState.processingMode,
+                            sortMode = uiState.sortMode,
+                            deleteOriginalAfterProcessing = uiState.deleteOriginalAfterProcessing,
+                            backdropLayer = homeBackdropLayer,
+                            backdropInvalidationKey = homeBackdropInvalidationKey,
+                            onWorkModeSelected = { viewModel.setWorkMode(it) },
+                            onModeSelected = { viewModel.setProcessingMode(it) },
+                            onSortModeSelected = { viewModel.setSortMode(it) },
+                            onDeleteOriginalChanged = {
+                                viewModel.setDeleteOriginalAfterProcessing(it)
+                            },
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .onSizeChanged { size ->
+                                    homeTopBarHeightPx = size.height
+                                    boundsRegistry.updateTopBarHeight(size.height.toFloat())
+                                }
+                        )
                     }
 
                     if (uiState.isProcessing) {
@@ -485,7 +506,8 @@ class MainActivity : ComponentActivity() {
                         onPreviewPhoto = { openPhotoPreview(it) },
                         isImmersiveInPreview = isPreviewImmersive,
                         detailsProgressInPreview = previewDetailsProgress.value,
-                        backdropLayer = previewBackdropLayer,
+                        backdropLayer = if (uiState.previewPhoto != null) previewBackdropLayer else homeBackdropLayer,
+                        backdropInvalidationKey = if (uiState.previewPhoto != null) ({ 0 }) else homeBackdropInvalidationKey,
                         onDragDetails = dragDetailsBy,
                         onSettleDetails = settleDetailsDrag,
                         onExpandedDetailsHeightChanged = { totalPx, travelPx ->
@@ -509,10 +531,13 @@ private fun HomeTopBar(
     selectedMode: MotionPhotoProcessingMode,
     sortMode: PhotoSortMode,
     deleteOriginalAfterProcessing: Boolean,
+    backdropLayer: GraphicsLayer?,
+    backdropInvalidationKey: () -> Int = { 0 },
     onWorkModeSelected: (MotionPhotoWorkMode) -> Unit,
     onModeSelected: (MotionPhotoProcessingMode) -> Unit,
     onSortModeSelected: (PhotoSortMode) -> Unit,
-    onDeleteOriginalChanged: (Boolean) -> Unit
+    onDeleteOriginalChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var isHelpVisible by remember { mutableStateOf(false) }
     var isSortVisible by remember { mutableStateOf(false) }
@@ -523,10 +548,24 @@ private fun HomeTopBar(
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull().orEmpty()
     }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
     ) {
+        FrostedBackdrop(
+            backdropLayer = backdropLayer,
+            shape = RectangleShape,
+            overlayColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.68f),
+            fallbackOverlayColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
+            blurRadius = 24.dp,
+            invalidationKey = backdropInvalidationKey,
+            modifier = Modifier.matchParentSize()
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -546,6 +585,7 @@ private fun HomeTopBar(
                         text = stringResource(R.string.motion_photos_title),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

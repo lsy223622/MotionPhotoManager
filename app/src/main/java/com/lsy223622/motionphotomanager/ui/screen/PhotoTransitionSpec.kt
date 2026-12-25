@@ -51,10 +51,12 @@ internal class PhotoBoundsRegistry {
         private set
     var gridTopY: Float = 0f
         private set
+    var topBarHeightPx: Float = 0f
+        private set
     var stickyHeaderHeight: Float = 0f
         private set
     val topChromeClipY: Float
-        get() = gridTopY + stickyHeaderHeight
+        get() = maxOf(gridTopY, topBarHeightPx) + stickyHeaderHeight
 
     private val boundsByPhotoId = HashMap<Long, Rect>()
 
@@ -69,6 +71,12 @@ internal class PhotoBoundsRegistry {
         if (coords.isAttached) {
             gridOrigin = coords.positionInRoot() - rootOrigin
             gridTopY = gridOrigin.y.coerceAtLeast(0f)
+        }
+    }
+
+    fun updateTopBarHeight(heightPx: Float) {
+        if (heightPx >= 0f && topBarHeightPx != heightPx) {
+            topBarHeightPx = heightPx
         }
     }
 

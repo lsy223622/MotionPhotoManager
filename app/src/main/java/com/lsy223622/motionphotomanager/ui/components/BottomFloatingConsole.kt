@@ -162,6 +162,7 @@ fun BottomFloatingConsole(
     isImmersiveInPreview: Boolean = false,
     detailsProgressInPreview: Float = 0f,
     backdropLayer: GraphicsLayer? = null,
+    backdropInvalidationKey: () -> Int = { 0 },
     onDragDetails: (Float) -> Unit = {},
     onSettleDetails: (Float) -> Unit = {},
     onExpandedDetailsHeightChanged: (totalHeightPx: Int, travelHeightPx: Int) -> Unit = { _, _ -> },
@@ -242,17 +243,12 @@ fun BottomFloatingConsole(
         animationSpec = morphSpringDp,
         label = "ConsoleElevation"
     )
-    val baseSurfaceColor by animateColorAsState(
-        targetValue = if (isFilmstripMode) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant,
-        animationSpec = tween(durationMillis = 220),
-        label = "ConsoleSurfaceColor"
-    )
     val resolvedOuterHorizontalPadding = if (isZeroSelectionDetails) 0.dp else outerHorizontalPadding
     val resolvedOuterBottomPadding = if (isZeroSelectionDetails) 0.dp else outerBottomPadding
     val resolvedConsoleElevation = if (isZeroSelectionDetails) 0.dp else consoleElevation
     val resolvedTopCorner = if (isZeroSelectionDetails) 20.dp else baseTopCornerRadius
     val resolvedBottomCorner = if (isZeroSelectionDetails) 0.dp else baseBottomCornerRadius
-    val resolvedSurfaceColor = if (isFilmstripMode) Color.Transparent else baseSurfaceColor
+    val resolvedSurfaceColor = Color.Transparent
     val consoleShape = ContinuousRoundedRectangle(
         topStart = resolvedTopCorner,
         topEnd = resolvedTopCorner,
@@ -314,12 +310,7 @@ fun BottomFloatingConsole(
         animationSpec = tween(durationMillis = 200),
         label = "SummaryLine2Color"
     )
-    val baseOverflowEdgeColor by animateColorAsState(
-        targetValue = if (isFilmstripMode) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant,
-        animationSpec = tween(durationMillis = 200),
-        label = "OverflowEdgeColor"
-    )
-    val resolvedOverflowEdgeColor = if (isFilmstripMode) Color.Transparent else baseOverflowEdgeColor
+    val resolvedOverflowEdgeColor = Color.Transparent
     val selectedBadgeProgress by animateFloatAsState(
         targetValue = if (isInPreview && showExpandedConsole) 1f else 0f,
         animationSpec = morphSpringFloat,
@@ -575,33 +566,37 @@ fun BottomFloatingConsole(
             ),
         shape = consoleShape,
         color = resolvedSurfaceColor,
-        tonalElevation = resolvedConsoleElevation,
+        tonalElevation = 0.dp,
         shadowElevation = resolvedConsoleElevation
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (isFilmstripMode) {
-                val frostedOverlayAlpha = 0.46f + 0.38f * effectiveDetailsProgress
-                val fallbackOverlayAlpha = 0.72f + 0.22f * effectiveDetailsProgress
-                FrostedBackdrop(
-                    backdropLayer = backdropLayer,
-                    shape = consoleShape,
-                    overlayColor = Color(0xFF121214).copy(alpha = frostedOverlayAlpha),
-                    fallbackOverlayColor = Color(0xFF161618).copy(alpha = fallbackOverlayAlpha),
-                    blurRadius = 24.dp,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .border(
-                            width = 0.5.dp,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.14f),
-                                    Color.Transparent
-                                )
-                            ),
-                            shape = consoleShape
-                        )
+            val frostedOverlayColor = if (isFilmstripMode) {
+                lerp(
+                    Color.Black.copy(alpha = 0.44f),
+                    Color(0xFF141416).copy(alpha = 0.84f),
+                    effectiveDetailsProgress
                 )
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
             }
+            val frostedFallbackColor = if (isFilmstripMode) {
+                lerp(
+                    Color.Black.copy(alpha = 0.72f),
+                    Color(0xFF161618).copy(alpha = 0.94f),
+                    effectiveDetailsProgress
+                )
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.94f)
+            }
+            FrostedBackdrop(
+                backdropLayer = backdropLayer,
+                shape = consoleShape,
+                overlayColor = frostedOverlayColor,
+                fallbackOverlayColor = frostedFallbackColor,
+                blurRadius = 24.dp,
+                invalidationKey = backdropInvalidationKey,
+                modifier = Modifier.matchParentSize()
+            )
             AnimatedVisibility(
                 visible = showExpandedConsole,
                 enter = slideInVertically(
@@ -908,27 +903,6 @@ fun BottomFloatingConsole(
                     }
                 }
             }
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(86.dp)
-                    .graphicsLayer {
-                        translationY = bottomActionRowTranslationY.toPx()
-                        alpha = resolvedBottomActionRowAlpha
-                    }
-                    .background(
-                        brush = Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Transparent,
-                                0.18f to MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                                0.32f to MaterialTheme.colorScheme.surfaceVariant,
-                                1.0f to MaterialTheme.colorScheme.surfaceVariant
-                            )
-                        )
-                    )
-            )
 
             Row(
                 modifier = Modifier

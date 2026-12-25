@@ -1,5 +1,6 @@
 package com.lsy223622.motionphotomanager.ui.screen
 
+import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -35,9 +36,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -48,10 +52,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -77,6 +86,7 @@ import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.ui.PhotoSortMode
 import com.lsy223622.motionphotomanager.ui.components.CircleCheckState
 import com.lsy223622.motionphotomanager.ui.components.CircularSelectionCheckbox
+import com.lsy223622.motionphotomanager.ui.components.FrostedBackdrop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -103,7 +113,9 @@ internal fun MotionPhotoGrid(
     onSetSelection: (Set<Long>) -> Unit,
     onPreviewPhoto: (MotionPhoto) -> Unit,
     scrollState: LazyListState,
+    topContentPadding: Dp = 0.dp,
     bottomContentPadding: Dp = 8.dp,
+    backdropLayer: GraphicsLayer? = null,
     modifier: Modifier = Modifier
 ) {
     val dateFormat = stringResource(R.string.date_group_title_format)
@@ -163,6 +175,7 @@ internal fun MotionPhotoGrid(
     val maxAutoScrollStepPx = with(density) { 18.dp.toPx() }
 
     var gridViewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var stickyHeaderHeightPx by remember { mutableIntStateOf(0) }
     var autoScrollSpeed by remember { mutableFloatStateOf(0f) }
     var lastDragLocalOffset by remember { mutableStateOf<Offset?>(null) }
     var dragAnchorIndex by remember { mutableStateOf<Int?>(null) }
@@ -204,75 +217,15 @@ internal fun MotionPhotoGrid(
         }
     }
 
-    PullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = onRefresh,
-        modifier = modifier
-            .fillMaxSize()
-            .onGloballyPositioned { boundsRegistry.updateGridViewport(it) }
-    ) {
-        LazyColumn(
-            state = scrollState,
-            modifier = Modifier
-                .fillMaxSize()
-                .onSizeChanged { gridViewportSize = it }
-                .pointerInput(Unit) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { offset ->
-                            val startId = boundsRegistry.findPhotoIdAtGridPoint(offset) ?: return@detectDragGesturesAfterLongPress
-                            val startIndex = currentPhotos.indexOfFirst { it.id == startId }
-                            if (startIndex < 0) return@detectDragGesturesAfterLongPress
-
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            dragAnchorIndex = startIndex
-                            dragBaseSelection = currentSelectedIds
-                            dragSelectMode = startId !in currentSelectedIds
-                            lastDragHoveredId = startId
-                            lastDragLocalOffset = offset
-                            applyDragRangeAt(offset)
-                        },
-                        onDrag = { change, _ ->
-                            if (dragAnchorIndex == null) return@detectDragGesturesAfterLongPress
-                            change.consume()
-                            val pos = change.position
-                            lastDragLocalOffset = pos
-                            applyDragRangeAt(pos)
-
-                            val viewportHeight = gridViewportSize.height.toFloat()
-                            autoScrollSpeed = when {
-                                pos.y < edgeThresholdPx -> {
-                                    val factor = ((edgeThresholdPx - pos.y) / edgeThresholdPx).coerceIn(0f, 1f)
-                                    -maxAutoScrollStepPx * factor
-                                }
-                                viewportHeight > 0f && pos.y > viewportHeight - edgeThresholdPx -> {
-                                    val factor = ((pos.y - (viewportHeight - edgeThresholdPx)) / edgeThresholdPx).coerceIn(0f, 1f)
-                                    maxAutoScrollStepPx * factor
-                                }
-                                else -> 0f
-                            }
-                        },
-                        onDragEnd = {
-                            autoScrollSpeed = 0f
-                            dragAnchorIndex = null
-                            lastDragHoveredId = null
-                            lastDragLocalOffset = null
-                        },
-                        onDragCancel = {
-                            autoScrollSpeed = 0f
-                            dragAnchorIndex = null
-                            lastDragHoveredId = null
-                            lastDragLocalOffset = null
-                        }
-                    )
-                },
-            contentPadding = PaddingValues(
-                start = 8.dp,
-                top = 8.dp,
-                end = 8.dp,
-                bottom = bottomContentPadding
-            )
-        ) {
+    val sizeSortHeaderTitle = when (sortMode) {
+        PhotoSortMode.PHOTO_SIZE_DESC -> stringResource(R.string.sorted_by_photo_size_header)
+        PhotoSortMode.FILE_SIZE_DESC -> stringResource(R.string.sorted_by_file_size_header)
+        else -> stringResource(R.string.sorted_by_video_size_header)
+    }
+    val stickyHeaderEntries = remember(groupedPhotos, sizeSortedRows, photos, selectedIds, sortMode, sizeSortHeaderTitle) {
+        buildList {
             if (isDateSort) {
+                var idx = 0
                 groupedPhotos.forEach { group ->
                     val selectedCount = group.photoIds.count { it in selectedIds }
                     val dayCheckState = when (selectedCount) {
@@ -280,26 +233,276 @@ internal fun MotionPhotoGrid(
                         group.photoIds.size -> CircleCheckState.Checked
                         else -> CircleCheckState.Indeterminate
                     }
-
-                    stickyHeader(key = "header_${group.dateKey}") {
-                        DateGroupHeader(
+                    add(
+                        StickyHeaderEntry(
+                            lazyIndex = idx,
                             title = group.title,
                             count = group.photos.size,
-                            state = dayCheckState,
-                            onToggle = {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                onToggleDaySelection(group.photoIds)
+                            photoIds = group.photoIds,
+                            state = dayCheckState
+                        )
+                    )
+                    idx += 1 + (group.photos.size + 3) / 4 + 1
+                }
+            } else if (photos.isNotEmpty()) {
+                val allPhotoIds = photos.map { it.id }.toSet()
+                val allSelectedCount = allPhotoIds.count { it in selectedIds }
+                val allCheckState = when {
+                    allSelectedCount == 0 -> CircleCheckState.Unchecked
+                    allSelectedCount == allPhotoIds.size -> CircleCheckState.Checked
+                    else -> CircleCheckState.Indeterminate
+                }
+                add(
+                    StickyHeaderEntry(
+                        lazyIndex = 0,
+                        title = sizeSortHeaderTitle,
+                        count = photos.size,
+                        photoIds = allPhotoIds,
+                        state = allCheckState
+                    )
+                )
+            }
+        }
+    }
+
+    val topCutoffPx = with(density) { topContentPadding.roundToPx() }
+    val activeStickyOverlay by remember(stickyHeaderEntries, topCutoffPx, stickyHeaderHeightPx) {
+        derivedStateOf {
+            if (stickyHeaderEntries.isEmpty()) return@derivedStateOf null
+            val layoutInfo = scrollState.layoutInfo
+            val visibleItems = layoutInfo.visibleItemsInfo
+            if (visibleItems.isEmpty()) return@derivedStateOf null
+            val vpStart = layoutInfo.viewportStartOffset
+
+            val firstUnderTopBar = visibleItems.firstOrNull { item ->
+                (item.offset - vpStart) + item.size > topCutoffPx
+            } ?: visibleItems.first()
+
+            val activeEntryIdx = stickyHeaderEntries.indexOfLast { it.lazyIndex <= firstUnderTopBar.index }
+            if (activeEntryIdx < 0) return@derivedStateOf null
+            val activeEntry = stickyHeaderEntries[activeEntryIdx]
+
+            val activeInline = visibleItems.firstOrNull { it.index == activeEntry.lazyIndex }
+            if (activeInline != null && (activeInline.offset - vpStart) > topCutoffPx) {
+                // Inline header is still naturally below the top bar; no pinned overlay needed yet.
+                return@derivedStateOf null
+            }
+
+            var pushOffsetY = 0
+            val nextEntry = stickyHeaderEntries.getOrNull(activeEntryIdx + 1)
+            if (nextEntry != null && stickyHeaderHeightPx > 0) {
+                val nextInline = visibleItems.firstOrNull { it.index == nextEntry.lazyIndex }
+                if (nextInline != null) {
+                    val nextTopY = nextInline.offset - vpStart
+                    if (nextTopY < topCutoffPx + stickyHeaderHeightPx) {
+                        pushOffsetY = (nextTopY - (topCutoffPx + stickyHeaderHeightPx)).coerceAtMost(0)
+                    }
+                }
+            }
+
+            ActiveStickyOverlay(entry = activeEntry, pushOffsetY = pushOffsetY)
+        }
+    }
+
+    val pullToRefreshState = rememberPullToRefreshState()
+    val backdropInvalidationKey = {
+        scrollState.firstVisibleItemIndex * 10_000 +
+            scrollState.firstVisibleItemScrollOffset +
+            photos.size * 31 +
+            selectedIds.size
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surface)
+                .drawWithContent {
+                    backdropInvalidationKey()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null) {
+                        backdropLayer.record {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                    drawContent()
+                }
+        ) {
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = onRefresh,
+                state = pullToRefreshState,
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullToRefreshState,
+                        isRefreshing = isRefreshing,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = topContentPadding)
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { boundsRegistry.updateGridViewport(it) }
+            ) {
+            LazyColumn(
+                state = scrollState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { gridViewportSize = it }
+                    .pointerInput(Unit) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { offset ->
+                                val startId = boundsRegistry.findPhotoIdAtGridPoint(offset) ?: return@detectDragGesturesAfterLongPress
+                                val startIndex = currentPhotos.indexOfFirst { it.id == startId }
+                                if (startIndex < 0) return@detectDragGesturesAfterLongPress
+
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                dragAnchorIndex = startIndex
+                                dragBaseSelection = currentSelectedIds
+                                dragSelectMode = startId !in currentSelectedIds
+                                lastDragHoveredId = startId
+                                lastDragLocalOffset = offset
+                                applyDragRangeAt(offset)
                             },
-                            modifier = Modifier.onGloballyPositioned {
-                                boundsRegistry.updateStickyHeaderHeight(it.size.height.toFloat())
+                            onDrag = { change, _ ->
+                                if (dragAnchorIndex == null) return@detectDragGesturesAfterLongPress
+                                change.consume()
+                                val pos = change.position
+                                lastDragLocalOffset = pos
+                                applyDragRangeAt(pos)
+
+                                val viewportHeight = gridViewportSize.height.toFloat()
+                                autoScrollSpeed = when {
+                                    pos.y < topCutoffPx + edgeThresholdPx -> {
+                                        val factor = (((topCutoffPx + edgeThresholdPx) - pos.y) / edgeThresholdPx).coerceIn(0f, 1f)
+                                        -maxAutoScrollStepPx * factor
+                                    }
+                                    viewportHeight > 0f && pos.y > viewportHeight - edgeThresholdPx -> {
+                                        val factor = ((pos.y - (viewportHeight - edgeThresholdPx)) / edgeThresholdPx).coerceIn(0f, 1f)
+                                        maxAutoScrollStepPx * factor
+                                    }
+                                    else -> 0f
+                                }
+                            },
+                            onDragEnd = {
+                                autoScrollSpeed = 0f
+                                dragAnchorIndex = null
+                                lastDragHoveredId = null
+                                lastDragLocalOffset = null
+                            },
+                            onDragCancel = {
+                                autoScrollSpeed = 0f
+                                dragAnchorIndex = null
+                                lastDragHoveredId = null
+                                lastDragLocalOffset = null
                             }
                         )
-                    }
+                    },
+                contentPadding = PaddingValues(
+                    start = 8.dp,
+                    top = topContentPadding + 8.dp,
+                    end = 8.dp,
+                    bottom = bottomContentPadding
+                )
+            ) {
+                if (isDateSort) {
+                    var groupStartIdx = 0
+                    groupedPhotos.forEach { group ->
+                        val headerLazyIndex = groupStartIdx
+                        val selectedCount = group.photoIds.count { it in selectedIds }
+                        val dayCheckState = when (selectedCount) {
+                            0 -> CircleCheckState.Unchecked
+                            group.photoIds.size -> CircleCheckState.Checked
+                            else -> CircleCheckState.Indeterminate
+                        }
 
-                    val photoRows = group.photos.chunked(4)
+                        item(key = "header_${group.dateKey}") {
+                            val isHiddenByOverlay = activeStickyOverlay?.entry?.lazyIndex == headerLazyIndex
+                            DateGroupHeader(
+                                title = group.title,
+                                count = group.photos.size,
+                                state = dayCheckState,
+                                onToggle = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onToggleDaySelection(group.photoIds)
+                                },
+                                modifier = Modifier
+                                    .alpha(if (isHiddenByOverlay) 0f else 1f)
+                                    .onGloballyPositioned {
+                                        stickyHeaderHeightPx = it.size.height
+                                        boundsRegistry.updateStickyHeaderHeight(it.size.height.toFloat())
+                                    }
+                            )
+                        }
+
+                        val photoRows = group.photos.chunked(4)
+                        items(
+                            items = photoRows,
+                            key = { rowPhotos -> "row_${group.dateKey}_${rowPhotos.first().id}" }
+                        ) { rowPhotos ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                rowPhotos.forEach { photo ->
+                                    PhotoGridItem(
+                                        photo = photo,
+                                        isSelected = selectedIds.contains(photo.id),
+                                        showSelectionControls = showThumbnailCheckboxes,
+                                        isPreviewing = activePreviewPhotoId == photo.id || closingPhotoId == photo.id,
+                                        videoSizeBadge = null,
+                                        boundsRegistry = boundsRegistry,
+                                        onPreviewPhoto = onPreviewPhoto,
+                                        onToggleSelection = {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            onToggleSelection(it)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                repeat(4 - rowPhotos.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+
+                        item(key = "space_${group.dateKey}") {
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+                        groupStartIdx += 1 + photoRows.size + 1
+                    }
+                } else {
+                    val allPhotoIds = photos.map { it.id }.toSet()
+                    val allSelectedCount = allPhotoIds.count { it in selectedIds }
+                    val allCheckState = when {
+                        allPhotoIds.isEmpty() || allSelectedCount == 0 -> CircleCheckState.Unchecked
+                        allSelectedCount == allPhotoIds.size -> CircleCheckState.Checked
+                        else -> CircleCheckState.Indeterminate
+                    }
+                    item(key = "header_${sortMode.name}") {
+                        val isHiddenByOverlay = activeStickyOverlay?.entry?.lazyIndex == 0
+                        DateGroupHeader(
+                            title = sizeSortHeaderTitle,
+                            count = photos.size,
+                            state = allCheckState,
+                            onToggle = {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                onToggleDaySelection(allPhotoIds)
+                            },
+                            modifier = Modifier
+                                .alpha(if (isHiddenByOverlay) 0f else 1f)
+                                .onGloballyPositioned {
+                                    stickyHeaderHeightPx = it.size.height
+                                    boundsRegistry.updateStickyHeaderHeight(it.size.height.toFloat())
+                                }
+                        )
+                    }
                     items(
-                        items = photoRows,
-                        key = { rowPhotos -> "row_${group.dateKey}_${rowPhotos.first().id}" }
+                        items = sizeSortedRows,
+                        key = { rowPhotos -> "row_size_${sortMode.name}_${rowPhotos.first().id}" }
                     ) { rowPhotos ->
                         Row(
                             modifier = Modifier
@@ -313,7 +516,7 @@ internal fun MotionPhotoGrid(
                                     isSelected = selectedIds.contains(photo.id),
                                     showSelectionControls = showThumbnailCheckboxes,
                                     isPreviewing = activePreviewPhotoId == photo.id || closingPhotoId == photo.id,
-                                    videoSizeBadge = null,
+                                    videoSizeBadge = formatGridSize(resolveSortMetricBytes(photo, sortMode)),
                                     boundsRegistry = boundsRegistry,
                                     onPreviewPhoto = onPreviewPhoto,
                                     onToggleSelection = {
@@ -329,69 +532,54 @@ internal fun MotionPhotoGrid(
                             }
                         }
                     }
+                }
+            }
+        }
+        } // End recorded grid backdrop container
 
-                    item(key = "space_${group.dateKey}") {
-                        Spacer(modifier = Modifier.height(10.dp))
-                    }
-                }
-            } else {
-                val allPhotoIds = photos.map { it.id }.toSet()
-                val allSelectedCount = allPhotoIds.count { it in selectedIds }
-                val allCheckState = when {
-                    allPhotoIds.isEmpty() || allSelectedCount == 0 -> CircleCheckState.Unchecked
-                    allSelectedCount == allPhotoIds.size -> CircleCheckState.Checked
-                    else -> CircleCheckState.Indeterminate
-                }
-                stickyHeader(key = "header_${sortMode.name}") {
-                    val headerTitle = when (sortMode) {
-                        PhotoSortMode.PHOTO_SIZE_DESC -> stringResource(R.string.sorted_by_photo_size_header)
-                        PhotoSortMode.FILE_SIZE_DESC -> stringResource(R.string.sorted_by_file_size_header)
-                        else -> stringResource(R.string.sorted_by_video_size_header)
-                    }
+        // Frosted-glass sticky DateGroupHeader pinned right below HomeTopBar
+        activeStickyOverlay?.let { overlay ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(top = topContentPadding)
+                    .clipToBounds()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .offset { IntOffset(0, overlay.pushOffsetY) }
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
+                    FrostedBackdrop(
+                        backdropLayer = backdropLayer,
+                        shape = RectangleShape,
+                        overlayColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.68f),
+                        fallbackOverlayColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        blurRadius = 24.dp,
+                        invalidationKey = backdropInvalidationKey,
+                        modifier = Modifier.matchParentSize()
+                    )
                     DateGroupHeader(
-                        title = headerTitle,
-                        count = photos.size,
-                        state = allCheckState,
+                        title = overlay.entry.title,
+                        count = overlay.entry.count,
+                        state = overlay.entry.state,
                         onToggle = {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            onToggleDaySelection(allPhotoIds)
+                            onToggleDaySelection(overlay.entry.photoIds)
                         },
-                        modifier = Modifier.onGloballyPositioned {
-                            boundsRegistry.updateStickyHeaderHeight(it.size.height.toFloat())
-                        }
-                    )
-                }
-                items(
-                    items = sizeSortedRows,
-                    key = { rowPhotos -> "row_size_${sortMode.name}_${rowPhotos.first().id}" }
-                ) { rowPhotos ->
-                    Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        rowPhotos.forEach { photo ->
-                            PhotoGridItem(
-                                photo = photo,
-                                isSelected = selectedIds.contains(photo.id),
-                                showSelectionControls = showThumbnailCheckboxes,
-                                isPreviewing = activePreviewPhotoId == photo.id || closingPhotoId == photo.id,
-                                videoSizeBadge = formatGridSize(resolveSortMetricBytes(photo, sortMode)),
-                                boundsRegistry = boundsRegistry,
-                                onPreviewPhoto = onPreviewPhoto,
-                                onToggleSelection = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    onToggleSelection(it)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-
-                        repeat(4 - rowPhotos.size) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
+                            .padding(horizontal = 8.dp)
+                            .onGloballyPositioned {
+                                stickyHeaderHeightPx = it.size.height
+                                boundsRegistry.updateStickyHeaderHeight(it.size.height.toFloat())
+                            }
+                    )
                 }
             }
         }
@@ -400,12 +588,26 @@ internal fun MotionPhotoGrid(
             GridFastScroller(
                 scrollState = scrollState,
                 itemLabels = itemLabels,
+                topClearance = topContentPadding + 48.dp,
                 bottomClearance = bottomContentPadding,
                 modifier = Modifier.align(Alignment.CenterEnd)
             )
         }
     }
 }
+
+private data class StickyHeaderEntry(
+    val lazyIndex: Int,
+    val title: String,
+    val count: Int,
+    val photoIds: Set<Long>,
+    val state: CircleCheckState
+)
+
+private data class ActiveStickyOverlay(
+    val entry: StickyHeaderEntry,
+    val pushOffsetY: Int
+)
 
 @Composable
 private fun DateGroupHeader(
@@ -415,36 +617,30 @@ private fun DateGroupHeader(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-        tonalElevation = 2.dp
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
+                text = "$count",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(end = 8.dp)
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "$count",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(end = 8.dp)
-                )
-                CircularSelectionCheckbox(
-                    state = state,
-                    onClick = onToggle
-                )
-            }
+            CircularSelectionCheckbox(
+                state = state,
+                onClick = onToggle
+            )
         }
     }
 }
@@ -546,6 +742,7 @@ private fun PhotoGridItem(
 private fun GridFastScroller(
     scrollState: LazyListState,
     itemLabels: List<String>,
+    topClearance: Dp = 48.dp,
     bottomClearance: Dp,
     modifier: Modifier = Modifier
 ) {
@@ -590,7 +787,7 @@ private fun GridFastScroller(
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .padding(top = 48.dp, bottom = bottomClearance + 8.dp, end = 4.dp)
+            .padding(top = topClearance, bottom = bottomClearance + 8.dp, end = 4.dp)
             .graphicsLayer { alpha = barAlpha }
     ) {
         if (isDraggingThumb && activeLabel.isNotEmpty()) {

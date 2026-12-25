@@ -1223,7 +1223,8 @@ internal fun MotionPhotoPreviewScreen(
             FrostedBackdrop(
                 backdropLayer = backdropLayer,
                 shape = RectangleShape,
-                overlayColor = Color(0xFF101012).copy(alpha = 0.44f),
+                overlayColor = Color.Black.copy(alpha = 0.44f),
+                fallbackOverlayColor = Color.Black.copy(alpha = 0.68f),
                 blurRadius = 22.dp,
                 modifier = Modifier.matchParentSize()
             )
@@ -1279,13 +1280,6 @@ internal fun MotionPhotoPreviewScreen(
                     )
                 }
             }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(0.5.dp)
-                    .background(Color.White.copy(alpha = 0.08f))
-            )
         }
     }
 }
@@ -1472,7 +1466,7 @@ internal fun ClosingPhotoOverlay(
                 alphaProvider = {
                     (flight.startChromeAlpha * (1f - progress.value * 2.2f)).coerceIn(0f, 1f)
                 },
-                backgroundColor = Color(0xFF101012).copy(alpha = 0.52f),
+                backgroundColor = Color.Black.copy(alpha = 0.44f),
                 onTogglePlay = {},
                 onToggleMute = {},
                 onToggleSelection = {},
