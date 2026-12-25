@@ -15,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -32,7 +33,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -45,17 +48,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -87,8 +92,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -99,7 +107,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -226,6 +241,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val boundsRegistry = remember { PhotoBoundsRegistry() }
+                val previewBackdropLayer = rememberGraphicsLayer()
                 val gridScrollState = rememberLazyListState()
                 val view = LocalView.current
                 val orderedPhotos = remember(uiState.photos, uiState.sortMode) {
@@ -439,6 +455,7 @@ class MainActivity : ComponentActivity() {
                             isMuted = isPreviewMuted,
                             detailsProgress = previewDetailsProgress.value,
                             detailsBottomClearancePx = previewDetailsClearancePx,
+                            backdropLayer = previewBackdropLayer,
                             onUpdatePreviewWindow = { current, neighbors ->
                                 viewModel.updatePreviewWindow(current, neighbors)
                             },
@@ -468,6 +485,7 @@ class MainActivity : ComponentActivity() {
                         onPreviewPhoto = { openPhotoPreview(it) },
                         isImmersiveInPreview = isPreviewImmersive,
                         detailsProgressInPreview = previewDetailsProgress.value,
+                        backdropLayer = previewBackdropLayer,
                         onDragDetails = dragDetailsBy,
                         onSettleDetails = settleDetailsDrag,
                         onExpandedDetailsHeightChanged = { totalPx, travelPx ->
@@ -570,11 +588,9 @@ private fun HomeTopBar(
                             )
                         }
 
-                        DropdownMenu(
+                        TopBarDropdownMenu(
                             expanded = isWorkModeMenuExpanded,
-                            onDismissRequest = { isWorkModeMenuExpanded = false },
-                            offset = DpOffset(0.dp, 6.dp),
-                            shape = TopBarDropdownShape
+                            onDismissRequest = { isWorkModeMenuExpanded = false }
                         ) {
                             val workModes = listOf(
                                 MotionPhotoWorkMode.EXTRACT to R.string.work_mode_extract,
@@ -614,11 +630,9 @@ private fun HomeTopBar(
                             )
                         }
 
-                        DropdownMenu(
+                        TopBarDropdownMenu(
                             expanded = isSortVisible,
-                            onDismissRequest = { isSortVisible = false },
-                            offset = DpOffset(0.dp, 6.dp),
-                            shape = TopBarDropdownShape
+                            onDismissRequest = { isSortVisible = false }
                         ) {
                             val sortOptions = listOf(
                                 PhotoSortMode.DATE_DESC to R.string.sort_by_date,
@@ -673,11 +687,9 @@ private fun HomeTopBar(
                             )
                         }
 
-                    DropdownMenu(
+                    TopBarDropdownMenu(
                         expanded = isHelpVisible,
-                        onDismissRequest = { isHelpVisible = false },
-                        offset = DpOffset(0.dp, 6.dp),
-                        shape = TopBarDropdownShape
+                        onDismissRequest = { isHelpVisible = false }
                     ) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.keep_photo_only_help)) },
@@ -961,13 +973,13 @@ private fun HomeActionOptionsRow(
         AnimatedContent(
             targetState = workMode,
             transitionSpec = {
-                (fadeIn(tween(durationMillis = 200)) + scaleIn(
+                ((fadeIn(tween(durationMillis = 200)) + scaleIn(
                     initialScale = 0.96f,
                     animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
                 )) togetherWith (fadeOut(tween(durationMillis = 130)) + scaleOut(
                     targetScale = 0.96f,
                     animationSpec = tween(durationMillis = 130)
-                ))
+                ))).using(SizeTransform(clip = false))
             },
             label = "WorkModeOptionsPill"
         ) { targetWorkMode ->
@@ -1150,6 +1162,97 @@ private data class OptionMetric(
     val offset: Dp,
     val width: Dp
 )
+
+@Composable
+private fun TopBarDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    offset: DpOffset = DpOffset(0.dp, 6.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val density = LocalDensity.current
+    val progress = remember { Animatable(0f) }
+    var pivotX by remember { mutableStateOf(0.85f) }
+
+    LaunchedEffect(expanded) {
+        progress.animateTo(
+            targetValue = if (expanded) 1f else 0f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        )
+    }
+
+    if (!expanded && progress.value <= 0.004f) return
+
+    val verticalGapPx = with(density) { offset.y.roundToPx() }
+    val horizontalOffsetPx = with(density) { offset.x.roundToPx() }
+    val marginPx = with(density) { 8.dp.roundToPx() }
+
+    val positionProvider = remember(verticalGapPx, horizontalOffsetPx, marginPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
+                val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
+                val preferredX = anchorBounds.right - popupContentSize.width + horizontalOffsetPx
+                val x = preferredX.coerceIn(marginPx, maxX)
+
+                val belowY = anchorBounds.bottom + verticalGapPx
+                val aboveY = anchorBounds.top - popupContentSize.height - verticalGapPx
+                val y = if (belowY + popupContentSize.height + marginPx <= windowSize.height) {
+                    belowY
+                } else {
+                    aboveY.coerceAtLeast(marginPx)
+                }
+
+                if (popupContentSize.width > 0) {
+                    pivotX = ((anchorBounds.center.x - x).toFloat() / popupContentSize.width.toFloat())
+                        .coerceIn(0.15f, 0.92f)
+                }
+                return IntOffset(x, y)
+            }
+        }
+    }
+
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(
+            focusable = expanded,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
+    ) {
+        Surface(
+            shape = TopBarDropdownShape,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            tonalElevation = 3.dp,
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .graphicsLayer {
+                    val p = progress.value.coerceIn(0f, 1f)
+                    scaleX = 0.84f + 0.16f * p
+                    scaleY = 0.78f + 0.22f * p
+                    alpha = (p * 1.35f).coerceIn(0f, 1f)
+                    transformOrigin = TransformOrigin(pivotX, 0f)
+                }
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(IntrinsicSize.Max)
+                    .widthIn(min = 112.dp, max = 300.dp)
+                    .padding(vertical = 8.dp)
+                    .verticalScroll(rememberScrollState()),
+                content = content
+            )
+        }
+    }
+}
 
 @Composable
 private fun CircularToggleCheckbox(

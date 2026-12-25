@@ -55,8 +55,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -551,6 +553,8 @@ private fun GridFastScroller(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     var trackHeightPx by remember { mutableIntStateOf(0) }
+    var trackCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var thumbCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var isDraggingThumb by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var isVisible by remember { mutableStateOf(false) }
@@ -612,55 +616,79 @@ private fun GridFastScroller(
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .width(28.dp)
+                .width(24.dp)
                 .fillMaxHeight()
-                .onSizeChanged { trackHeightPx = it.height }
-                .pointerInput(itemLabels) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        if (trackHeightPx <= 0) return@awaitEachGesture
-                        down.consume()
-                        isDraggingThumb = true
-                        val updateAtY = { yPos: Float ->
-                            val usable = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
-                            val f = ((yPos - thumbHeightPx / 2f) / usable).coerceIn(0f, 1f)
-                            dragFraction = f
-                            val idx = (f * maxIndex).roundToInt().coerceIn(0, itemLabels.lastIndex)
-                            val lbl = itemLabels.getOrElse(idx) { "" }
-                            if (lbl != lastHapticLabel && lbl.isNotEmpty()) {
-                                lastHapticLabel = lbl
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            }
-                            scope.launch { scrollState.scrollToItem(idx) }
-                        }
-                        updateAtY(down.position.y)
-                        do {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
-                            if (change.pressed) {
-                                change.consume()
-                                updateAtY(change.position.y)
-                            }
-                        } while (event.changes.any { it.pressed })
-                        isDraggingThumb = false
-                    }
+                .onGloballyPositioned { coords ->
+                    trackCoords = coords
+                    trackHeightPx = coords.size.height
                 }
         ) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .offset { IntOffset(0, thumbTopPx.roundToInt()) }
-                    .width(thumbWidthDp)
-                    .height(44.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (isDraggingThumb) {
-                            MaterialTheme.colorScheme.primary
+                    .width(24.dp)
+                    .height(48.dp)
+                    .onGloballyPositioned { thumbCoords = it }
+                    .then(
+                        if (isVisible || isDraggingThumb) {
+                            Modifier.pointerInput(itemLabels) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    if (trackHeightPx <= 0) return@awaitEachGesture
+                                    down.consume()
+                                    isDraggingThumb = true
+                                    val grabOffsetInThumb = down.position.y
+                                    fun updateAtRootY(pointerRootY: Float) {
+                                        val trackTopY = trackCoords?.takeIf { it.isAttached }?.positionInRoot()?.y
+                                            ?: return
+                                        val usable = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+                                        val newTop = (pointerRootY - trackTopY - grabOffsetInThumb).coerceIn(0f, usable)
+                                        val f = (newTop / usable).coerceIn(0f, 1f)
+                                        dragFraction = f
+                                        val idx = (f * maxIndex).roundToInt().coerceIn(0, itemLabels.lastIndex)
+                                        val lbl = itemLabels.getOrElse(idx) { "" }
+                                        if (lbl != lastHapticLabel && lbl.isNotEmpty()) {
+                                            lastHapticLabel = lbl
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        }
+                                        scope.launch { scrollState.scrollToItem(idx) }
+                                    }
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull() ?: break
+                                        if (change.pressed) {
+                                            change.consume()
+                                            val rootY = thumbCoords?.takeIf { it.isAttached }
+                                                ?.localToRoot(change.position)?.y
+                                            if (rootY != null) {
+                                                updateAtRootY(rootY)
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+                                    isDraggingThumb = false
+                                }
+                            }
                         } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                            Modifier
                         }
-                    )
-            )
+                    ),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(thumbWidthDp)
+                        .height(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isDraggingThumb) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                            }
+                        )
+                )
+            }
         }
     }
 }

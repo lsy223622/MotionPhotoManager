@@ -2,6 +2,7 @@ package com.lsy223622.motionphotomanager.ui.screen
 
 import android.app.Activity
 import android.media.MediaPlayer
+import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.Surface
 import androidx.activity.compose.BackHandler
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -85,8 +87,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -110,6 +114,7 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.ui.components.CircleCheckState
 import com.lsy223622.motionphotomanager.ui.components.CircularSelectionCheckbox
+import com.lsy223622.motionphotomanager.ui.components.FrostedBackdrop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -117,6 +122,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private enum class PreviewPhase {
@@ -149,6 +155,7 @@ internal fun MotionPhotoPreviewScreen(
     isMuted: Boolean = true,
     detailsProgress: Float = 0f,
     detailsBottomClearancePx: Int = 0,
+    backdropLayer: GraphicsLayer? = null,
     onUpdatePreviewWindow: (MotionPhoto, List<MotionPhoto>) -> Unit,
     onStartClosing: (ClosingPhotoFlight) -> Unit,
     onToggleSelection: (Long) -> Unit,
@@ -528,15 +535,27 @@ internal fun MotionPhotoPreviewScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                )
-                .drawBehind {
-                    drawRect(color = Color.Black, alpha = currentScrimAlpha())
+                .drawWithContent {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null) {
+                        backdropLayer.record {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                    drawContent()
                 }
-        )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .drawBehind {
+                        drawRect(color = Color.Black, alpha = currentScrimAlpha())
+                    }
+            )
 
         if (phase == PreviewPhase.Settled) {
             HorizontalPager(
@@ -733,7 +752,23 @@ internal fun MotionPhotoPreviewScreen(
                                 val isMultiTouch = event.changes.size > 1
                                 val isZoomedIn = scale.value > 1.01f
 
-                                if (isMultiTouch || isZoomedIn || dragMode == PreviewDragMode.ZoomPan) {
+                                // When already zoomed in with a single finger, wait until movement
+                                // exceeds touchSlop before entering ZoomPan so taps & double-taps
+                                // are never consumed or cancelled.
+                                var shouldRunZoomPan = isMultiTouch || dragMode == PreviewDragMode.ZoomPan
+                                if (!shouldRunZoomPan && isZoomedIn) {
+                                    val change = event.changes.firstOrNull()
+                                    if (change != null && !change.isConsumed && change.pressed) {
+                                        val delta = change.positionChange()
+                                        totalDx += delta.x
+                                        totalDy += delta.y
+                                        if (hypot(totalDx, totalDy) > touchSlop) {
+                                            shouldRunZoomPan = true
+                                        }
+                                    }
+                                }
+
+                                if (shouldRunZoomPan) {
                                     if (event.changes.any { it.isConsumed }) continue
                                     dragMode = PreviewDragMode.ZoomPan
                                     if (isDraggingToDismiss) {
@@ -876,7 +911,7 @@ internal fun MotionPhotoPreviewScreen(
                                         }
                                     }
                                 }
-                            } else if (scale.value < 1.05f) {
+                            } else if (dragMode == PreviewDragMode.ZoomPan && scale.value < 1.05f) {
                                 if (isActivePage) {
                                     isActivePageZoomed = false
                                     activeZoomScale = 1f
@@ -1176,59 +1211,81 @@ internal fun MotionPhotoPreviewScreen(
                 CircularProgressIndicator()
             }
         }
+        } // End recorded preview content layer
 
         val controlsEnabled = phase == PreviewPhase.Settled && !isDraggingToDismiss && !isImmersive
-        Column(modifier = Modifier.align(Alignment.TopCenter)) {
-            PreviewTopBar(
-                photoName = activePhoto.name,
-                pageIndicator = "${pagerState.currentPage + 1} / ${photos.size}",
-                shouldPlay = shouldPlay,
-                isMuted = isMuted,
-                isSelected = isSelected,
-                isAllPhotosExpanded = isAllPhotosStripExpanded,
-                controlsEnabled = controlsEnabled,
-                interactive = !isImmersive,
-                alphaProvider = { currentChromeAlpha() },
-                onTogglePlay = {
-                    if (activePhoto.id == currentPhoto.id && (activeVideoPath != null || isLoading)) {
-                        togglePlay = !togglePlay
-                    }
-                },
-                onToggleMute = onToggleMute,
-                onToggleSelection = {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    onToggleSelection(activePhoto.id)
-                },
-                onToggleAllPhotos = { isAllPhotosStripExpanded = !isAllPhotosStripExpanded },
-                modifier = Modifier.onSizeChanged { topBarHeightPx = it.height }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .graphicsLayer { alpha = currentChromeAlpha() }
+        ) {
+            FrostedBackdrop(
+                backdropLayer = backdropLayer,
+                shape = RectangleShape,
+                overlayColor = Color(0xFF101012).copy(alpha = 0.44f),
+                blurRadius = 22.dp,
+                modifier = Modifier.matchParentSize()
             )
-
-            AnimatedVisibility(
-                visible = isAllPhotosStripExpanded && controlsEnabled,
-                enter = expandVertically(
-                    expandFrom = Alignment.Top,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                ) + fadeIn(tween(180)),
-                exit = shrinkVertically(
-                    shrinkTowards = Alignment.Top,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                ) + fadeOut(tween(140))
-            ) {
-                AllPhotosStrip(
-                    photos = photos,
-                    activePhotoId = activePhoto.id,
-                    selectedIds = selectedIds,
-                    onSelectPhoto = { targetPhoto ->
-                        onPhotoChanged(targetPhoto)
-                    }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                PreviewTopBar(
+                    photoName = activePhoto.name,
+                    pageIndicator = "${pagerState.currentPage + 1} / ${photos.size}",
+                    shouldPlay = shouldPlay,
+                    isMuted = isMuted,
+                    isSelected = isSelected,
+                    isAllPhotosExpanded = isAllPhotosStripExpanded,
+                    controlsEnabled = controlsEnabled,
+                    interactive = !isImmersive,
+                    alphaProvider = { 1f },
+                    onTogglePlay = {
+                        if (activePhoto.id == currentPhoto.id && (activeVideoPath != null || isLoading)) {
+                            togglePlay = !togglePlay
+                        }
+                    },
+                    onToggleMute = onToggleMute,
+                    onToggleSelection = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onToggleSelection(activePhoto.id)
+                    },
+                    onToggleAllPhotos = { isAllPhotosStripExpanded = !isAllPhotosStripExpanded },
+                    modifier = Modifier.onSizeChanged { topBarHeightPx = it.height }
                 )
+
+                AnimatedVisibility(
+                    visible = isAllPhotosStripExpanded && controlsEnabled,
+                    enter = expandVertically(
+                        expandFrom = Alignment.Top,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    ) + fadeIn(tween(180)),
+                    exit = shrinkVertically(
+                        shrinkTowards = Alignment.Top,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    ) + fadeOut(tween(140))
+                ) {
+                    AllPhotosStrip(
+                        photos = photos,
+                        activePhotoId = activePhoto.id,
+                        selectedIds = selectedIds,
+                        onSelectPhoto = { targetPhoto ->
+                            onPhotoChanged(targetPhoto)
+                        }
+                    )
+                }
             }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(Color.White.copy(alpha = 0.08f))
+            )
         }
     }
 }
@@ -1415,6 +1472,7 @@ internal fun ClosingPhotoOverlay(
                 alphaProvider = {
                     (flight.startChromeAlpha * (1f - progress.value * 2.2f)).coerceIn(0f, 1f)
                 },
+                backgroundColor = Color(0xFF101012).copy(alpha = 0.52f),
                 onTogglePlay = {},
                 onToggleMute = {},
                 onToggleSelection = {},
@@ -1436,6 +1494,7 @@ private fun PreviewTopBar(
     controlsEnabled: Boolean,
     interactive: Boolean,
     alphaProvider: () -> Float,
+    backgroundColor: Color = Color.Transparent,
     onTogglePlay: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleSelection: () -> Unit,
@@ -1451,6 +1510,7 @@ private fun PreviewTopBar(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { alpha = alphaProvider() }
+            .background(backgroundColor)
             .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,

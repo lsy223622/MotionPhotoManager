@@ -89,6 +89,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -160,6 +161,7 @@ fun BottomFloatingConsole(
     onPreviewPhoto: (MotionPhoto) -> Unit,
     isImmersiveInPreview: Boolean = false,
     detailsProgressInPreview: Float = 0f,
+    backdropLayer: GraphicsLayer? = null,
     onDragDetails: (Float) -> Unit = {},
     onSettleDetails: (Float) -> Unit = {},
     onExpandedDetailsHeightChanged: (totalHeightPx: Int, travelHeightPx: Int) -> Unit = { _, _ -> },
@@ -225,10 +227,15 @@ fun BottomFloatingConsole(
         animationSpec = morphSpringDp,
         label = "ConsoleOuterBottomPadding"
     )
-    val baseCornerRadius by animateDpAsState(
+    val baseTopCornerRadius by animateDpAsState(
+        targetValue = if (isFilmstripMode) 20.dp else 40.dp,
+        animationSpec = morphSpringDp,
+        label = "ConsoleBaseTopCornerRadius"
+    )
+    val baseBottomCornerRadius by animateDpAsState(
         targetValue = if (isFilmstripMode) 0.dp else 40.dp,
         animationSpec = morphSpringDp,
-        label = "ConsoleBaseCornerRadius"
+        label = "ConsoleBaseBottomCornerRadius"
     )
     val consoleElevation by animateDpAsState(
         targetValue = if (isFilmstripMode) 0.dp else 8.dp,
@@ -243,13 +250,15 @@ fun BottomFloatingConsole(
     val resolvedOuterHorizontalPadding = if (isZeroSelectionDetails) 0.dp else outerHorizontalPadding
     val resolvedOuterBottomPadding = if (isZeroSelectionDetails) 0.dp else outerBottomPadding
     val resolvedConsoleElevation = if (isZeroSelectionDetails) 0.dp else consoleElevation
-    val resolvedTopCorner = if (isZeroSelectionDetails) 20.dp else lerp(baseCornerRadius, 20.dp, effectiveDetailsProgress)
-    val resolvedBottomCorner = if (isZeroSelectionDetails) 0.dp else baseCornerRadius
-    val resolvedSurfaceColor = if (isZeroSelectionDetails) {
-        Color(0xFF161618)
-    } else {
-        lerp(baseSurfaceColor, Color(0xFF161618), effectiveDetailsProgress)
-    }
+    val resolvedTopCorner = if (isZeroSelectionDetails) 20.dp else baseTopCornerRadius
+    val resolvedBottomCorner = if (isZeroSelectionDetails) 0.dp else baseBottomCornerRadius
+    val resolvedSurfaceColor = if (isFilmstripMode) Color.Transparent else baseSurfaceColor
+    val consoleShape = ContinuousRoundedRectangle(
+        topStart = resolvedTopCorner,
+        topEnd = resolvedTopCorner,
+        bottomEnd = resolvedBottomCorner,
+        bottomStart = resolvedBottomCorner
+    )
     val baseConsoleHeight by animateDpAsState(
         targetValue = when {
             isInPreview && showExpandedConsole -> 68.dp + navBarBottom
@@ -306,11 +315,11 @@ fun BottomFloatingConsole(
         label = "SummaryLine2Color"
     )
     val baseOverflowEdgeColor by animateColorAsState(
-        targetValue = if (isFilmstripMode) Color.Black else MaterialTheme.colorScheme.surfaceVariant,
+        targetValue = if (isFilmstripMode) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant,
         animationSpec = tween(durationMillis = 200),
         label = "OverflowEdgeColor"
     )
-    val resolvedOverflowEdgeColor = lerp(baseOverflowEdgeColor, Color(0xFF161618), effectiveDetailsProgress)
+    val resolvedOverflowEdgeColor = if (isFilmstripMode) Color.Transparent else baseOverflowEdgeColor
     val selectedBadgeProgress by animateFloatAsState(
         targetValue = if (isInPreview && showExpandedConsole) 1f else 0f,
         animationSpec = morphSpringFloat,
@@ -564,21 +573,35 @@ fun BottomFloatingConsole(
                     Modifier
                 }
             ),
-        shape = if (isDetailsVisible) {
-            RoundedCornerShape(
-                topStart = resolvedTopCorner,
-                topEnd = resolvedTopCorner,
-                bottomEnd = resolvedBottomCorner,
-                bottomStart = resolvedBottomCorner
-            )
-        } else {
-            ContinuousRoundedRectangle(resolvedBottomCorner)
-        },
+        shape = consoleShape,
         color = resolvedSurfaceColor,
         tonalElevation = resolvedConsoleElevation,
         shadowElevation = resolvedConsoleElevation
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+            if (isFilmstripMode) {
+                val frostedOverlayAlpha = 0.46f + 0.38f * effectiveDetailsProgress
+                val fallbackOverlayAlpha = 0.72f + 0.22f * effectiveDetailsProgress
+                FrostedBackdrop(
+                    backdropLayer = backdropLayer,
+                    shape = consoleShape,
+                    overlayColor = Color(0xFF121214).copy(alpha = frostedOverlayAlpha),
+                    fallbackOverlayColor = Color(0xFF161618).copy(alpha = fallbackOverlayAlpha),
+                    blurRadius = 24.dp,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .border(
+                            width = 0.5.dp,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.14f),
+                                    Color.Transparent
+                                )
+                            ),
+                            shape = consoleShape
+                        )
+                )
+            }
             AnimatedVisibility(
                 visible = showExpandedConsole,
                 enter = slideInVertically(
