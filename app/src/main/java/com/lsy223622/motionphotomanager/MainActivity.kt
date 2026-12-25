@@ -480,6 +480,8 @@ class MainActivity : ComponentActivity() {
                                 )
 
                                 if (pinnedOverlay != null && pinnedOverlay.heightPx > 0) {
+                                    val handoffProgress = (-pinnedOverlay.pushOffsetY.toFloat() / pinnedOverlay.heightPx.toFloat())
+                                        .coerceIn(0f, 1f)
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -507,6 +509,31 @@ class MainActivity : ComponentActivity() {
                                                 .fillMaxWidth()
                                                 .padding(horizontal = 8.dp)
                                         )
+                                    }
+
+                                    // Incoming date header gradually dissolves its opaque surface veil
+                                    // (1 -> 0) as it pushes the old header out, smoothly acquiring
+                                    // the unified frosted-glass look with zero pop at docking.
+                                    pinnedOverlay.nextEntry?.let { incoming ->
+                                        val veilAlpha = (1f - handoffProgress).coerceIn(0f, 1f)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(topBarSurface.copy(alpha = veilAlpha))
+                                        ) {
+                                            DateGroupHeader(
+                                                title = incoming.title,
+                                                count = incoming.count,
+                                                state = incoming.state,
+                                                onToggle = {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                    viewModel.toggleSelectionForIds(incoming.photoIds)
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 8.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -291,6 +291,7 @@ internal fun MotionPhotoGrid(
             }
 
             var pushOffsetY = 0
+            var incomingEntry: StickyHeaderEntry? = null
             val nextEntry = stickyHeaderEntries.getOrNull(activeEntryIdx + 1)
             if (nextEntry != null && stickyHeaderHeightPx > 0) {
                 val nextInline = visibleItems.firstOrNull { it.index == nextEntry.lazyIndex }
@@ -298,12 +299,16 @@ internal fun MotionPhotoGrid(
                     val nextTopY = nextInline.offset - vpStart
                     if (nextTopY < topCutoffPx + stickyHeaderHeightPx) {
                         pushOffsetY = (nextTopY - (topCutoffPx + stickyHeaderHeightPx)).coerceAtMost(0)
+                        if (pushOffsetY < 0) {
+                            incomingEntry = nextEntry
+                        }
                     }
                 }
             }
 
             ActiveStickyOverlay(
                 entry = activeEntry,
+                nextEntry = incomingEntry,
                 heightPx = stickyHeaderHeightPx,
                 pushOffsetY = pushOffsetY
             )
@@ -436,7 +441,10 @@ internal fun MotionPhotoGrid(
                         }
 
                         item(key = "header_${group.dateKey}") {
-                            val isHiddenByOverlay = activeStickyOverlay?.entry?.lazyIndex == headerLazyIndex
+                            val isHiddenByOverlay = activeStickyOverlay?.let {
+                                it.entry.lazyIndex == headerLazyIndex ||
+                                    (it.nextEntry?.lazyIndex == headerLazyIndex && it.pushOffsetY < 0)
+                            } == true
                             DateGroupHeader(
                                 title = group.title,
                                 count = group.photos.size,
@@ -583,6 +591,7 @@ internal data class StickyHeaderEntry(
 
 internal data class ActiveStickyOverlay(
     val entry: StickyHeaderEntry,
+    val nextEntry: StickyHeaderEntry? = null,
     val heightPx: Int,
     val pushOffsetY: Int
 )
