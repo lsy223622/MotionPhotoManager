@@ -166,6 +166,25 @@ object PairedLivePhotoParser {
                 mnStart = indexOfBytes(head, APPLE_MAKERNOTE_HEADER, 0)
             }
         }
+        if (mnStart < 0 && container == StillContainerType.HEIC) {
+            // Handle mdat-before-meta HEIC (e.g. Samsung/converted HEIC) where Exif item sits beyond 64KB
+            val exifItem = HeicMetadataRewriter.readPrimaryExifItem(source)
+            if (exifItem != null) {
+                val exifMn = indexOfBytes(exifItem.rawBlob, APPLE_MAKERNOTE_HEADER, 0)
+                if (exifMn >= 0 && exifMn + 18 <= exifItem.rawBlob.size) {
+                    val uuid = readAppleMakerNoteTag17(exifItem.rawBlob, exifMn)
+                    if (uuid != null) {
+                        val boxes = IsoBmffScanner.listTopLevelBoxes(source)
+                        val metaBox = boxes.firstOrNull { it.type == "meta" }
+                        val metaAscii = metaBox?.let {
+                            String(source.readBytes(it.offset, minOf(it.size, 256L * 1024L).toInt()), StandardCharsets.ISO_8859_1)
+                        }.orEmpty()
+                        val hasGm = metaAscii.contains("tmap") || metaAscii.contains("HDRGainMap") || metaAscii.contains("hdrgm:")
+                        return uuid to hasGm
+                    }
+                }
+            }
+        }
         if (mnStart < 0 || mnStart + 18 > head.size) return null
 
         val uuid = readAppleMakerNoteTag17(head, mnStart) ?: return null
