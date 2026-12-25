@@ -53,9 +53,9 @@
 ## 核心功能
 
 - **三种导出模式**：
-  - **保留照片**：移除内嵌视频数据，仅导出静态 JPEG 图片。
-  - **保留视频**：无损提取内嵌 MP4 视频并导出为独立视频文件。
-  - **照片 + 视频**：分别导出静态 JPEG 图片与 MP4 视频。
+  - **保留照片**：移除内嵌视频及厂商尾部数据，无损导出静态 JPEG / HEIC 图片（完整保留 Ultra HDR GainMap）。
+  - **保留视频**：无损提取纯净的内嵌 MP4 / MOV 视频为独立视频文件（自动剔除三星 SEF、OPPO `jxrs`/副视频、华为/荣耀 `LIVE_` 等尾部数据）。
+  - **照片 + 视频**：分别导出纯净静态图片与视频文件。
 - **原文件安全策略**：可自由选择保留原始动态照片，或在导出成功后将原文件移入系统回收站（遵循系统删除确认机制）。
 - **实时空间统计**：选中照片与批量处理过程中实时展示原文件体积、转换后体积与预计释放空间。
 - **双语界面**：完整支持简体中文与英文。
@@ -64,7 +64,7 @@
 
 ## 使用方法
 
-1. 首次启动授予照片访问权限（含媒体位置权限以读取 GPS 信息）。
+1. 首次启动授予媒体访问权限（图片、位置权限，以及可选的视频权限用于配对 vivo / Apple 双文件实况照片）。
 2. 在照片网格中点击照片进入预览；点击复选框、日期标题或长按滑动进行批量选择。
 3. 在首页顶部选择「保留照片」「保留视频」或「照片 + 视频」，并按需勾选「删除原图」。
 4. 点击底部控制台主按钮并确认，即可开始本地批量处理。
@@ -85,7 +85,15 @@
 
 - **系统要求**：Android 10（API 29）及以上
 - **支持架构**：`arm64-v8a`
-- **动态照片识别**：扫描 JPEG 容器中匹配 `MVIMG_*`、`PXL_*`、`*_MP.jpg` 命名规则的照片，并通过 `GCamera:MicroVideoOffset` 或 Motion Photo XMP 元数据定位内嵌视频流。
+- **动态照片识别**：无需依赖固定文件名前缀，支持全量扫描 JPEG / HEIC / HEIF（配合本地元数据缓存加速二次加载）及可选双文件实况配对：
+  - **Google Pixel / Android 标准**：Motion Photo 1.0（JPEG / HEIC `mpvd`）与旧版 MicroVideo（完整保留 Ultra HDR GainMap）
+  - **Samsung Galaxy**：One UI SEF JPEG（`MotionPhoto_Data`、`mpv2`/`mpv3`、双流 `MotionPhoto_AutoPlay`）及 HEIC（`mpvd` / `sefd`，保留 Ultra HDR GainMap）
+  - **Xiaomi / Redmi**：MIUI / HyperOS `MicroVideo` 与 `MotionPhoto`（自动抹除 `0x8897` 私有动态标志并保留 Ultra HDR GainMap）
+  - **OPPO / OnePlus / Realme**：ColorOS 15/16 `OpCamera` / `OLivePhoto`（精准剔除 `jxrs` 尾与双流 `live.subVideo`，保留 Ultra HDR GainMap）
+  - **vivo / iQOO**：OriginOS 单文件动态照片及双文件 `.jpg + .mp4` 配对（自动剥离 `vivo` 私有尾部）
+  - **Huawei / Honor**：华为 40 字节与荣耀 60 字节版本化 `LIVE_` 尾部格式（EMUI / HarmonyOS / MagicOS）
+  - **Meizu**：旧版 `LivePhoto` XMP 格式
+  - **Apple iOS**：拷贝至安卓的 `.HEIC`/`.JPG` + `.MOV` Live Photo 双文件配对（通过 `ContentIdentifier` UUID 关联并保留 Apple `HDRGainMap`）
 
 > [!NOTE]
 > 不同手机厂商的动态照片封装格式与命名规则存在差异，建议首次使用时先用少量照片测试导出结果，确认无误后再开启「删除原图」进行大批量清理。

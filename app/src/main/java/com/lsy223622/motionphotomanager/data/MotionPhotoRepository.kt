@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.lsy223622.motionphotomanager.core.ByteSource
+import com.lsy223622.motionphotomanager.core.CachedHeadTailByteSource
 import com.lsy223622.motionphotomanager.core.FileChannelByteSource
 import com.lsy223622.motionphotomanager.core.MotionPhotoFormat
 import com.lsy223622.motionphotomanager.core.MotionPhotoInspector
@@ -23,8 +24,14 @@ import com.lsy223622.motionphotomanager.core.PairedVideoProbe
 import com.lsy223622.motionphotomanager.core.StillContainerType
 import com.lsy223622.motionphotomanager.core.VideoContainerType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Collections
 
 class MotionPhotoRepository(private val context: Context) {
     private val tag = "MotionPhotoRepository"
@@ -54,11 +61,13 @@ class MotionPhotoRepository(private val context: Context) {
         val pairingId: String
     )
 
-    suspend fun fetchMotionPhotos(): List<MotionPhoto> = withContext(Dispatchers.IO) {
-        scanCache.load()
-        val motionPhotos = mutableListOf<MotionPhoto>()
-        val pairedStillCandidates = mutableListOf<Pair<ImageCandidate, CachedImageProbe>>()
+    suspend fun fetchMotionPhotos(relativePathFilter: String? = null): List<MotionPhoto> = withContext(Dispatchers.IO) {
+        val cacheLock = Any()
+        synchronized(cacheLock) { scanCache.load() }
+        val motionPhotos = Collections.synchronizedList(mutableListOf<MotionPhoto>())
+        val pairedStillCandidates = Collections.synchronizedList(mutableListOf<Pair<ImageCandidate, CachedImageProbe>>())
         val validImageIds = HashSet<Long>()
+        val uncachedImages = mutableListOf<ImageCandidate>()
 
         val canReadVideos = hasVideoReadPermission()
 
@@ -83,13 +92,19 @@ class MotionPhotoRepository(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 append(" AND ${MediaStore.MediaColumns.IS_TRASHED} = 0")
             }
+            if (!relativePathFilter.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                append(" AND ${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?")
+            }
         }
-        val imageSelectionArgs = arrayOf(
-            "image/jpeg",
-            "image/heic",
-            "image/heif",
-            MIN_IMAGE_SIZE_BYTES.toString()
-        )
+        val imageSelectionArgs = buildList {
+            add("image/jpeg")
+            add("image/heic")
+            add("image/heif")
+            add(MIN_IMAGE_SIZE_BYTES.toString())
+            if (!relativePathFilter.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add("%$relativePathFilter%")
+            }
+        }.toTypedArray()
         val sortOrder = "${MediaStore.Images.Media.DATE_TAKEN} DESC"
 
         context.contentResolver.query(
@@ -139,51 +154,34 @@ class MotionPhotoRepository(private val context: Context) {
                     relativePath = relPath
                 )
 
-                val cached = scanCache.getImage(id, dateModified, size)
-                val probe = if (cached != null) {
-                    cached
+                val cached = synchronized(cacheLock) { scanCache.getImage(id, dateModified, size) }
+                if (cached != null) {
+                    collectImageProbeResult(candidate, cached, canReadVideos, motionPhotos, pairedStillCandidates)
                 } else {
-                    probeAndCacheImage(candidate)
+                    uncachedImages.add(candidate)
                 }
+            }
+        }
 
-                when (probe.kind) {
-                    CachedProbeKind.SINGLE_FILE -> {
-                        val format = probe.format ?: MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1
-                        val videoOffsetFromEnd = if (probe.videoStartOffset > 0L) {
-                            (size - probe.videoStartOffset).coerceAtLeast(0L)
-                        } else {
-                            probe.videoSizeBytes
-                        }
-                        motionPhotos.add(
-                            MotionPhoto(
-                                id = id,
-                                uri = uri,
-                                name = name,
-                                size = size,
-                                dateTaken = dateTaken,
-                                dateModified = dateModified,
-                                videoOffset = videoOffsetFromEnd,
-                                width = width,
-                                height = height,
-                                relativePath = relPath,
-                                mimeType = probe.stillContainer.mimeType,
-                                format = format,
-                                stillContainer = probe.stillContainer,
-                                videoContainer = probe.videoContainer,
-                                stillSizeBytes = probe.stillSizeBytes,
-                                videoSizeBytes = probe.videoSizeBytes,
-                                videoStartOffset = probe.videoStartOffset,
-                                hasGainMap = probe.hasGainMap
-                            )
-                        )
-                    }
-                    CachedProbeKind.PAIRED_STILL -> {
-                        if (canReadVideos && !probe.pairingId.isNullOrEmpty()) {
-                            pairedStillCandidates.add(candidate to probe)
+        // Probe uncached images concurrently with 8 IO workers using 2-syscall CachedHeadTailByteSource
+        if (uncachedImages.isNotEmpty()) {
+            val semaphore = Semaphore(SCAN_CONCURRENCY)
+            coroutineScope {
+                uncachedImages.map { candidate ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val probe = probeImage(candidate)
+                            synchronized(cacheLock) {
+                                if (probe.kind == CachedProbeKind.NONE) {
+                                    scanCache.putNegativeImage(candidate.id, candidate.dateModified, candidate.size)
+                                } else {
+                                    scanCache.putPositiveImage(candidate.id, candidate.dateModified, candidate.size, probe)
+                                }
+                            }
+                            collectImageProbeResult(candidate, probe, canReadVideos, motionPhotos, pairedStillCandidates)
                         }
                     }
-                    else -> Unit
-                }
+                }.awaitAll()
             }
         }
 
@@ -191,7 +189,7 @@ class MotionPhotoRepository(private val context: Context) {
         //    scan companion videos (MP4/MOV <= 50 MB) and pair by exact pairingId!
         var validVideoIds: Set<Long>? = null
         if (canReadVideos && pairedStillCandidates.isNotEmpty()) {
-            val (videoMap, seenVideoIds) = scanCompanionVideos()
+            val (videoMap, seenVideoIds) = scanCompanionVideos(cacheLock, relativePathFilter)
             validVideoIds = seenVideoIds
             for ((img, imgProbe) in pairedStillCandidates) {
                 val key = Pair(imgProbe.format, imgProbe.pairingId)
@@ -224,24 +222,77 @@ class MotionPhotoRepository(private val context: Context) {
             }
         }
 
-        scanCache.pruneMissing(validImageIds, validVideoIds)
-        scanCache.save()
+        synchronized(cacheLock) {
+            if (relativePathFilter.isNullOrBlank()) {
+                scanCache.pruneMissing(validImageIds, validVideoIds)
+            }
+            scanCache.save()
+        }
 
-        motionPhotos.sortByDescending { photo ->
+        val sorted = motionPhotos.toMutableList()
+        sorted.sortByDescending { photo ->
             when {
                 photo.dateTaken > 0L -> photo.dateTaken
                 photo.dateModified > 0L -> photo.dateModified * 1000L
                 else -> 0L
             }
         }
-        motionPhotos
+        sorted
     }
 
-    private fun probeAndCacheImage(candidate: ImageCandidate): CachedImageProbe {
-        return openByteSource(candidate.uri)?.use { src ->
+    private fun collectImageProbeResult(
+        candidate: ImageCandidate,
+        probe: CachedImageProbe,
+        canReadVideos: Boolean,
+        motionPhotos: MutableList<MotionPhoto>,
+        pairedStillCandidates: MutableList<Pair<ImageCandidate, CachedImageProbe>>
+    ) {
+        when (probe.kind) {
+            CachedProbeKind.SINGLE_FILE -> {
+                val format = probe.format ?: MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1
+                val videoOffsetFromEnd = if (probe.videoStartOffset > 0L) {
+                    (candidate.size - probe.videoStartOffset).coerceAtLeast(0L)
+                } else {
+                    probe.videoSizeBytes
+                }
+                motionPhotos.add(
+                    MotionPhoto(
+                        id = candidate.id,
+                        uri = candidate.uri,
+                        name = candidate.name,
+                        size = candidate.size,
+                        dateTaken = candidate.dateTaken,
+                        dateModified = candidate.dateModified,
+                        videoOffset = videoOffsetFromEnd,
+                        width = candidate.width,
+                        height = candidate.height,
+                        relativePath = candidate.relativePath,
+                        mimeType = probe.stillContainer.mimeType,
+                        format = format,
+                        stillContainer = probe.stillContainer,
+                        videoContainer = probe.videoContainer,
+                        stillSizeBytes = probe.stillSizeBytes,
+                        videoSizeBytes = probe.videoSizeBytes,
+                        videoStartOffset = probe.videoStartOffset,
+                        hasGainMap = probe.hasGainMap
+                    )
+                )
+            }
+            CachedProbeKind.PAIRED_STILL -> {
+                if (canReadVideos && !probe.pairingId.isNullOrEmpty()) {
+                    pairedStillCandidates.add(candidate to probe)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun probeImage(candidate: ImageCandidate): CachedImageProbe {
+        return openByteSource(candidate.uri)?.use { rawSrc ->
+            val src = CachedHeadTailByteSource(rawSrc)
             val singleMeta = MotionPhotoInspector.inspect(src)
             if (singleMeta != null && singleMeta.videoSpan != null) {
-                val entry = CachedImageProbe(
+                return@use CachedImageProbe(
                     kind = CachedProbeKind.SINGLE_FILE,
                     format = singleMeta.format,
                     stillContainer = singleMeta.stillContainer,
@@ -251,13 +302,11 @@ class MotionPhotoRepository(private val context: Context) {
                     videoSizeBytes = singleMeta.videoSpan.length,
                     hasGainMap = singleMeta.hasGainMap
                 )
-                scanCache.putPositiveImage(candidate.id, candidate.dateModified, candidate.size, entry)
-                return@use entry
             }
 
             val pairedStill = PairedLivePhotoParser.inspectStill(src)
             if (pairedStill != null) {
-                val entry = CachedImageProbe(
+                return@use CachedImageProbe(
                     kind = CachedProbeKind.PAIRED_STILL,
                     format = pairedStill.format,
                     stillContainer = pairedStill.stillContainer,
@@ -272,16 +321,16 @@ class MotionPhotoRepository(private val context: Context) {
                     hasGainMap = pairedStill.hasGainMap,
                     pairingId = pairedStill.pairingId
                 )
-                scanCache.putPositiveImage(candidate.id, candidate.dateModified, candidate.size, entry)
-                return@use entry
             }
 
-            scanCache.putNegativeImage(candidate.id, candidate.dateModified, candidate.size)
             CachedImageProbe(kind = CachedProbeKind.NONE)
         } ?: CachedImageProbe(kind = CachedProbeKind.NONE)
     }
 
-    private fun scanCompanionVideos(): Pair<Map<Pair<MotionPhotoFormat?, String?>, CompanionVideoCandidate>, Set<Long>> {
+    private fun scanCompanionVideos(
+        cacheLock: Any,
+        relativePathFilter: String? = null
+    ): Pair<Map<Pair<MotionPhotoFormat?, String?>, CompanionVideoCandidate>, Set<Long>> {
         val result = HashMap<Pair<MotionPhotoFormat?, String?>, CompanionVideoCandidate>()
         val seenIds = HashSet<Long>()
         val projection = arrayOf(
@@ -296,13 +345,19 @@ class MotionPhotoRepository(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 append(" AND ${MediaStore.MediaColumns.IS_TRASHED} = 0")
             }
+            if (!relativePathFilter.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                append(" AND ${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?")
+            }
         }
-        val selectionArgs = arrayOf(
-            "video/mp4",
-            "video/quicktime",
-            MIN_VIDEO_SIZE_BYTES.toString(),
-            MAX_COMPANION_VIDEO_SIZE_BYTES.toString()
-        )
+        val selectionArgs = buildList {
+            add("video/mp4")
+            add("video/quicktime")
+            add(MIN_VIDEO_SIZE_BYTES.toString())
+            add(MAX_COMPANION_VIDEO_SIZE_BYTES.toString())
+            if (!relativePathFilter.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add("%$relativePathFilter%")
+            }
+        }.toTypedArray()
 
         context.contentResolver.query(
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
@@ -324,11 +379,12 @@ class MotionPhotoRepository(private val context: Context) {
                 val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
                 seenIds.add(id)
 
-                val cached = scanCache.getVideo(id, mod, size)
+                val cached = synchronized(cacheLock) { scanCache.getVideo(id, mod, size) }
                 val probe = if (cached != null) {
                     cached
                 } else {
-                    openByteSource(uri)?.use { src ->
+                    openByteSource(uri)?.use { rawSrc ->
+                        val src = CachedHeadTailByteSource(rawSrc)
                         val vp = PairedLivePhotoParser.inspectVideo(src)
                         if (vp != null) {
                             val entry = CachedVideoProbe(
@@ -338,10 +394,10 @@ class MotionPhotoRepository(private val context: Context) {
                                 cleanLength = vp.cleanLength,
                                 pairingId = vp.pairingId
                             )
-                            scanCache.putPairedVideo(id, mod, size, entry)
+                            synchronized(cacheLock) { scanCache.putPairedVideo(id, mod, size, entry) }
                             entry
                         } else {
-                            scanCache.putNegativeVideo(id, mod, size)
+                            synchronized(cacheLock) { scanCache.putNegativeVideo(id, mod, size) }
                             CachedVideoProbe(kind = CachedProbeKind.NONE)
                         }
                     } ?: CachedVideoProbe(kind = CachedProbeKind.NONE)
@@ -739,7 +795,8 @@ class MotionPhotoRepository(private val context: Context) {
 
     private companion object {
         const val SCAN_CACHE_FILENAME = "motion_photo_scan_cache_v1.tsv"
-        const val MIN_IMAGE_SIZE_BYTES = 16L * 1024L
+        const val SCAN_CONCURRENCY = 8
+        const val MIN_IMAGE_SIZE_BYTES = 64L * 1024L
         const val MIN_VIDEO_SIZE_BYTES = 16L * 1024L
         const val MAX_COMPANION_VIDEO_SIZE_BYTES = 50L * 1024L * 1024L
         const val MAX_PREVIEW_CACHE_FILES = 20

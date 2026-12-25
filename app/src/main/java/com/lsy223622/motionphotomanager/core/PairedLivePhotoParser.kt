@@ -152,9 +152,20 @@ object PairedLivePhotoParser {
         source: ByteSource,
         container: StillContainerType
     ): Pair<String, Boolean>? {
-        val scanLen = minOf(256L * 1024L, source.length).toInt()
-        val head = source.readBytes(0L, scanLen)
-        val mnStart = indexOfBytes(head, APPLE_MAKERNOTE_HEADER, 0)
+        // Check 64KB cached head window first to avoid extra syscalls on non-Apple photos
+        val fastLen = minOf(64L * 1024L, source.length).toInt()
+        val fastHead = source.readBytes(0L, fastLen)
+        var head = fastHead
+        var mnStart = indexOfBytes(head, APPLE_MAKERNOTE_HEADER, 0)
+        if (mnStart < 0 && source.length > fastLen) {
+            // Only read deeper (up to 256KB) if "Apple" appears in the first 64KB
+            val appleWord = "Apple".toByteArray(StandardCharsets.US_ASCII)
+            if (indexOfBytes(fastHead, appleWord, 0) >= 0) {
+                val deepLen = minOf(256L * 1024L, source.length).toInt()
+                head = source.readBytes(0L, deepLen)
+                mnStart = indexOfBytes(head, APPLE_MAKERNOTE_HEADER, 0)
+            }
+        }
         if (mnStart < 0 || mnStart + 18 > head.size) return null
 
         val uuid = readAppleMakerNoteTag17(head, mnStart) ?: return null

@@ -96,3 +96,73 @@ class FileChannelByteSource(
         runCatching { owner?.close() }
     }
 }
+
+/**
+ * Caches a single head window (default 64 KB) and single tail window (default 1 KB) in memory
+ * so multi-parser probing (JPEG headers, HEIC boxes, SEFT, LIVE_, vivo/Apple paired checks)
+ * executes in at most 2 underlying read syscalls per file.
+ */
+class CachedHeadTailByteSource(
+    private val delegate: ByteSource,
+    private val headCapacity: Int = 64 * 1024,
+    private val tailCapacity: Int = 1024
+) : ByteSource {
+    override val length: Long = delegate.length
+
+    private var headBuf: ByteArray? = null
+    private var tailBuf: ByteArray? = null
+    private var tailStart: Long = length
+
+    private fun ensureHead(): ByteArray {
+        headBuf?.let { return it }
+        val size = minOf(headCapacity.toLong(), length).toInt().coerceAtLeast(0)
+        val buf = delegate.readBytes(0L, size)
+        headBuf = buf
+        return buf
+    }
+
+    private fun ensureTail(): ByteArray {
+        tailBuf?.let { return it }
+        val size = minOf(tailCapacity.toLong(), length).toInt().coerceAtLeast(0)
+        tailStart = (length - size).coerceAtLeast(0L)
+        val buf = if (tailStart == 0L && headBuf != null && headBuf!!.size >= size) {
+            headBuf!!.copyOfRange(0, size)
+        } else {
+            delegate.readBytes(tailStart, size)
+        }
+        tailBuf = buf
+        return buf
+    }
+
+    override fun readAt(offset: Long, buffer: ByteArray, bufferOffset: Int, count: Int): Int {
+        if (offset < 0L || offset >= length || count <= 0) return -1
+        val endExclusive = minOf(offset + count.toLong(), length)
+        val clampedCount = (endExclusive - offset).toInt()
+
+        // Fast hit in head window
+        if (offset < headCapacity && endExclusive <= headCapacity) {
+            val head = ensureHead()
+            if (endExclusive <= head.size) {
+                System.arraycopy(head, offset.toInt(), buffer, bufferOffset, clampedCount)
+                return clampedCount
+            }
+        }
+
+        // Fast hit in tail window
+        val effectiveTailStart = (length - tailCapacity).coerceAtLeast(0L)
+        if (offset >= effectiveTailStart) {
+            val tail = ensureTail()
+            val relStart = (offset - tailStart).toInt()
+            if (relStart >= 0 && relStart + clampedCount <= tail.size) {
+                System.arraycopy(tail, relStart, buffer, bufferOffset, clampedCount)
+                return clampedCount
+            }
+        }
+
+        return delegate.readAt(offset, buffer, bufferOffset, clampedCount)
+    }
+
+    override fun close() {
+        delegate.close()
+    }
+}

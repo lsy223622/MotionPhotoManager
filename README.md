@@ -51,9 +51,9 @@ Motion Photos pack a full MP4 video clip inside a single JPEG file, quietly cons
 ## Core Capabilities
 
 - **Batch Processing Modes**:
-  - **Retain Photo**: Export the still JPEG without the embedded video payload.
-  - **Retain Video**: Extract the embedded MP4 clip as a standalone video file.
-  - **Photo + Video**: Split and export both the still JPEG and MP4 video.
+  - **Retain Photo**: Export the still JPEG/HEIC without the embedded video payload (preserving Ultra HDR GainMap when present).
+  - **Retain Video**: Extract the clean embedded MP4/MOV clip as a standalone video file (stripping trailing vendor containers such as Samsung SEF, OPPO `jxrs`/sub-video, and Huawei/Honor `LIVE_` footers).
+  - **Photo + Video**: Split and export both the still image and clean video.
 - **Safe Original Handling**: Optionally keep original Motion Photos untouched, or move them to the system trash after successful export (with system confirmation dialogs).
 - **Live Storage Insights**: Real-time calculation of original vs. converted sizes and reclaimed space before and during batch runs.
 - **Bilingual UI**: Full support for English and Simplified Chinese.
@@ -62,7 +62,7 @@ Motion Photos pack a full MP4 video clip inside a single JPEG file, quietly cons
 
 ## How to Use
 
-1. Grant photo access permissions on first launch (`READ_MEDIA_IMAGES` / `ACCESS_MEDIA_LOCATION`).
+1. Grant media access permissions on first launch (`READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO` / `ACCESS_MEDIA_LOCATION`). Video permission is optional and only needed to pair dual-file Live Photos (vivo / Apple).
 2. Tap any photo to preview, or tap checkboxes / long-press and drag to batch-select items.
 3. Choose **Photo**, **Video**, or **Photo+Video** in the top bar, and toggle **Delete original** as needed.
 4. Tap the primary action button on the floating console and confirm to start processing.
@@ -83,7 +83,15 @@ Motion Photos pack a full MP4 video clip inside a single JPEG file, quietly cons
 
 - **OS**: Android 10 (API 29) and above
 - **ABI**: `arm64-v8a`
-- **Detection**: Scans JPEG motion photos matching `MVIMG_*`, `PXL_*`, and `*_MP.jpg`, locating embedded MP4 streams via `GCamera:MicroVideoOffset` or Motion Photo XMP metadata.
+- **Supported Formats**: Scans JPEG & HEIC/HEIF photos (no filename prefix restrictions, with local metadata scan caching) plus optional paired companion videos:
+  - **Google Pixel / Android Standard**: Motion Photo 1.0 (JPEG / HEIC `mpvd`) & legacy MicroVideo (with Ultra HDR GainMap preserved)
+  - **Samsung Galaxy**: One UI SEF JPEG (`MotionPhoto_Data`, `mpv2`/`mpv3`, dual-stream `MotionPhoto_AutoPlay`) & HEIC (`mpvd` / `sefd`, with Ultra HDR GainMap preserved)
+  - **Xiaomi / Redmi**: MIUI / HyperOS `MicroVideo` & `MotionPhoto` (including `0x8897` EXIF flag cleanup & Ultra HDR GainMap preservation)
+  - **OPPO / OnePlus / Realme**: ColorOS 15/16 `OpCamera` / `OLivePhoto` (cleanly stripping `jxrs` footer and secondary `live.subVideo` while preserving Ultra HDR GainMap)
+  - **vivo / iQOO**: OriginOS single-file Motion Photos & dual-file `.jpg + .mp4` pairs (stripping `vivo` footer cleanly)
+  - **Huawei / Honor**: 40-byte & 60-byte versioned `LIVE_` trailer formats (EMUI / HarmonyOS / MagicOS)
+  - **Meizu**: Legacy `LivePhoto` XMP format
+  - **Apple iOS**: Synced `.HEIC`/`.JPG` + `.MOV` Live Photo pairs matched by `ContentIdentifier` UUID (preserving Apple `HDRGainMap`)
 
 > [!NOTE]
 > Motion Photo containers and filename conventions vary across device manufacturers. Please test with a few photos first before enabling **Delete original** on large batches.
