@@ -66,6 +66,8 @@
     <string name="detail_format">封装格式</string>
     <string name="format_google_motion_photo_v1">Android 标准 (Motion Photo)</string>
     <string name="format_google_micro_video_v1">Android 旧版 (MicroVideo)</string>
+    <string name="format_xiaomi_motion_photo_jpeg">小米动态照片 (Motion Photo)</string>
+    <string name="format_xiaomi_micro_video_jpeg">小米旧版动态照片 (MicroVideo)</string>
     <string name="format_samsung_sef_jpeg">三星动态照片 (JPEG)</string>
     <string name="format_samsung_heic">三星动态照片 (HEIC)</string>
     <string name="format_oppo_olive_jpeg">OPPO 实况照片</string>

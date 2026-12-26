@@ -48,6 +48,7 @@ data class XmpMotionMetadata(
 
 object JpegStructureScanner {
     private val XMP_PREFIX = "http://ns.adobe.com/xap/1.0/\u0000".toByteArray(StandardCharsets.US_ASCII)
+    private val EXIF_PREFIX = "Exif\u0000\u0000".toByteArray(StandardCharsets.US_ASCII)
     private val MPF_PREFIX = byteArrayOf('M'.code.toByte(), 'P'.code.toByte(), 'F'.code.toByte(), 0x00)
     private val ISO_GM_PREFIX = "urn:iso:std:iso:ts:21496:-1\u0000".toByteArray(StandardCharsets.US_ASCII)
 
@@ -136,6 +137,65 @@ object JpegStructureScanner {
             hasMpf = hasMpf,
             hasIsoGainMap = hasIsoGainMap
         )
+    }
+
+    /**
+     * Checks APP1 EXIF IFD0 / ExifIFD for Xiaomi's private Motion Photo flag (tag `0x8897` != 0).
+     * Intended to be called only on confirmed motion photo JPEGs so static-photo scans stay fast.
+     */
+    fun hasXiaomiMotionFlag0x8897(source: ByteSource, startOffset: Long = 0L): Boolean {
+        val tiff = JpegMetadataRewriter.extractExifTiff(source, startOffset) ?: return false
+        if (tiff.size < 8) return false
+        val bigEndian = when {
+            tiff[0] == 'M'.code.toByte() && tiff[1] == 'M'.code.toByte() -> true
+            tiff[0] == 'I'.code.toByte() && tiff[1] == 'I'.code.toByte() -> false
+            else -> return false
+        }
+        fun u16(off: Int): Int = if (bigEndian) {
+            ((tiff[off].toInt() and 0xFF) shl 8) or (tiff[off + 1].toInt() and 0xFF)
+        } else {
+            (tiff[off].toInt() and 0xFF) or ((tiff[off + 1].toInt() and 0xFF) shl 8)
+        }
+        fun u32(off: Int): Long = if (bigEndian) {
+            ((tiff[off].toLong() and 0xFF) shl 24) or
+                ((tiff[off + 1].toLong() and 0xFF) shl 16) or
+                ((tiff[off + 2].toLong() and 0xFF) shl 8) or
+                (tiff[off + 3].toLong() and 0xFF)
+        } else {
+            (tiff[off].toLong() and 0xFF) or
+                ((tiff[off + 1].toLong() and 0xFF) shl 8) or
+                ((tiff[off + 2].toLong() and 0xFF) shl 16) or
+                ((tiff[off + 3].toLong() and 0xFF) shl 24)
+        }
+        if (u16(2) != 42) return false
+
+        fun scanIfd(ifdOffset: Int): Pair<Boolean, Int> {
+            if (ifdOffset < 8 || ifdOffset + 2 > tiff.size) return false to -1
+            val count = u16(ifdOffset)
+            if (count <= 0 || count > 512) return false to -1
+            var exifSubIfd = -1
+            for (i in 0 until count) {
+                val eo = ifdOffset + 2 + i * 12
+                if (eo + 12 > tiff.size) break
+                val tag = u16(eo)
+                if (tag == 0x8897) {
+                    val rawVal = u32(eo + 8)
+                    if (rawVal != 0L) return true to exifSubIfd
+                } else if (tag == 0x8769) {
+                    exifSubIfd = u32(eo + 8).toInt()
+                }
+            }
+            return false to exifSubIfd
+        }
+
+        val ifd0Off = u32(4).toInt()
+        val (foundInIfd0, exifSubOff) = scanIfd(ifd0Off)
+        if (foundInIfd0) return true
+        if (exifSubOff > 0) {
+            val (foundInExif, _) = scanIfd(exifSubOff)
+            if (foundInExif) return true
+        }
+        return false
     }
 
     /**

@@ -13,6 +13,8 @@ enum class VideoContainerType(val mimeType: String, val extension: String) {
 enum class MotionPhotoFormat {
     GOOGLE_MOTION_PHOTO_V1,
     GOOGLE_MICRO_VIDEO_V1,
+    XIAOMI_MOTION_PHOTO_JPEG,
+    XIAOMI_MICRO_VIDEO_JPEG,
     SAMSUNG_SEF_JPEG,
     SAMSUNG_HEIC,
     OPPO_OLIVE_JPEG,

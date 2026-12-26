@@ -1268,6 +1268,8 @@ private fun PhotoDetailsContent(
     val formatBaseLabel = when (photo.format) {
         MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1 -> stringResource(R.string.format_google_motion_photo_v1)
         MotionPhotoFormat.GOOGLE_MICRO_VIDEO_V1 -> stringResource(R.string.format_google_micro_video_v1)
+        MotionPhotoFormat.XIAOMI_MOTION_PHOTO_JPEG -> stringResource(R.string.format_xiaomi_motion_photo_jpeg)
+        MotionPhotoFormat.XIAOMI_MICRO_VIDEO_JPEG -> stringResource(R.string.format_xiaomi_micro_video_jpeg)
         MotionPhotoFormat.SAMSUNG_SEF_JPEG -> stringResource(R.string.format_samsung_sef_jpeg)
         MotionPhotoFormat.SAMSUNG_HEIC -> stringResource(R.string.format_samsung_heic)
         MotionPhotoFormat.OPPO_OLIVE_JPEG -> stringResource(R.string.format_oppo_olive_jpeg)

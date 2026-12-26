@@ -26,7 +26,9 @@ object MotionPhotoConverter {
 
     fun isAlreadyTarget(format: MotionPhotoFormat, target: ConversionTarget): Boolean {
         return when (target) {
-            ConversionTarget.ANDROID_STANDARD -> format == MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1
+            ConversionTarget.ANDROID_STANDARD ->
+                format == MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1 ||
+                    format == MotionPhotoFormat.XIAOMI_MOTION_PHOTO_JPEG
             ConversionTarget.APPLE_LIVE_PHOTO -> format == MotionPhotoFormat.APPLE_PAIRED
         }
     }

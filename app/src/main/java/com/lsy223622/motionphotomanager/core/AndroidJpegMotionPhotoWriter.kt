@@ -48,7 +48,7 @@ object AndroidJpegMotionPhotoWriter {
             primarySpan = primarySpan,
             gainMapLength = gainMapSpan?.length,
             newXmpXml = xmpXml,
-            stripXiaomi0x8897 = false,
+            stripXiaomi0x8897 = true,
             output = output
         )
         if (writtenPrimary <= 0L) return false

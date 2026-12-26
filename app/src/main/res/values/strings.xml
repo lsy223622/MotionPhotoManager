@@ -66,6 +66,8 @@
     <string name="detail_format">Format</string>
     <string name="format_google_motion_photo_v1">Android Standard (Motion Photo)</string>
     <string name="format_google_micro_video_v1">Android Legacy (MicroVideo)</string>
+    <string name="format_xiaomi_motion_photo_jpeg">Xiaomi Motion Photo</string>
+    <string name="format_xiaomi_micro_video_jpeg">Xiaomi Legacy (MicroVideo)</string>
     <string name="format_samsung_sef_jpeg">Samsung Motion Photo (JPEG)</string>
     <string name="format_samsung_heic">Samsung Motion Photo (HEIC)</string>
     <string name="format_oppo_olive_jpeg">OPPO Live Photo (OLIVE)</string>

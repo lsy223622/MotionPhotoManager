@@ -183,7 +183,9 @@ class MotionPhotoDeviceVerificationTest {
                     val androidStatus = androidOutFile.outputStream().use { out ->
                         MotionPhotoConverter.convertToAndroidStandard(stillSrc, companionSrc, out)
                     }
-                    if (photo.format == MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1) {
+                    if (photo.format == MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1 ||
+                        photo.format == MotionPhotoFormat.XIAOMI_MOTION_PHOTO_JPEG
+                    ) {
                         assertEquals("${photo.name}: already Android Standard must skip", ConversionStatus.SKIPPED_ALREADY_TARGET, androidStatus)
                     } else {
                         assertEquals("${photo.name}: convertToAndroidStandard must succeed", ConversionStatus.CONVERTED, androidStatus)

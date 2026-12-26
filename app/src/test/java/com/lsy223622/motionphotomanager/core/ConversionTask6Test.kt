@@ -23,7 +23,8 @@ class ConversionTask6Test {
         for (format in MotionPhotoFormat.entries) {
             assertEquals(
                 "ANDROID_STANDARD for $format",
-                format == MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1,
+                format == MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1 ||
+                    format == MotionPhotoFormat.XIAOMI_MOTION_PHOTO_JPEG,
                 MotionPhotoConverter.isAlreadyTarget(format, ConversionTarget.ANDROID_STANDARD)
             )
             assertEquals(

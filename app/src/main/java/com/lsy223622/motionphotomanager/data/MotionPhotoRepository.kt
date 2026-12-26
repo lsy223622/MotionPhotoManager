@@ -45,7 +45,9 @@ enum class ProcessPhotoOutcome {
 
 class MotionPhotoRepository(private val context: Context) {
     private val tag = "MotionPhotoRepository"
-    private val scanCache = MotionPhotoScanCache(File(context.cacheDir, SCAN_CACHE_FILENAME))
+    private val scanCache = MotionPhotoScanCache(File(context.cacheDir, SCAN_CACHE_FILENAME)).also {
+        runCatching { File(context.cacheDir, LEGACY_SCAN_CACHE_FILENAME).delete() }
+    }
 
     private data class ImageCandidate(
         val id: Long,
@@ -923,7 +925,8 @@ class MotionPhotoRepository(private val context: Context) {
     }
 
     private companion object {
-        const val SCAN_CACHE_FILENAME = "motion_photo_scan_cache_v1.tsv"
+        const val LEGACY_SCAN_CACHE_FILENAME = "motion_photo_scan_cache_v1.tsv"
+        const val SCAN_CACHE_FILENAME = "motion_photo_scan_cache_v2.tsv"
         const val SCAN_CONCURRENCY = 8
         const val MIN_IMAGE_SIZE_BYTES = 64L * 1024L
         const val MIN_VIDEO_SIZE_BYTES = 16L * 1024L

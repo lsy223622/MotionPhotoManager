@@ -80,6 +80,8 @@ object MotionPhotoInspector {
                     val format = when {
                         xmp.isOplus -> MotionPhotoFormat.OPPO_OLIVE_JPEG
                         xmp.isVivo -> MotionPhotoFormat.VIVO_SINGLE_JPEG
+                        xmp.isXiaomi || JpegStructureScanner.hasXiaomiMotionFlag0x8897(source, 0L) ->
+                            MotionPhotoFormat.XIAOMI_MOTION_PHOTO_JPEG
                         else -> MotionPhotoFormat.GOOGLE_MOTION_PHOTO_V1
                     }
                     return MotionPhotoMetadata(
@@ -105,10 +107,11 @@ object MotionPhotoInspector {
             if (videoStart >= stillEnd) {
                 val measured = IsoBmffScanner.measureVideoSpan(source, videoStart, source.length)
                 if (measured != null) {
-                    val format = if (sef != null) {
-                        MotionPhotoFormat.SAMSUNG_SEF_JPEG
-                    } else {
-                        MotionPhotoFormat.GOOGLE_MICRO_VIDEO_V1
+                    val format = when {
+                        sef != null -> MotionPhotoFormat.SAMSUNG_SEF_JPEG
+                        xmp.isXiaomi || JpegStructureScanner.hasXiaomiMotionFlag0x8897(source, 0L) ->
+                            MotionPhotoFormat.XIAOMI_MICRO_VIDEO_JPEG
+                        else -> MotionPhotoFormat.GOOGLE_MICRO_VIDEO_V1
                     }
                     return MotionPhotoMetadata(
                         format = format,
