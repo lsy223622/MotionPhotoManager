@@ -112,7 +112,75 @@ object PairedLivePhotoParser {
         outputStream: OutputStream
     ): Boolean {
         if (probe.cleanLength <= 0L || probe.cleanLength > source.length) return false
+        if (probe.format == MotionPhotoFormat.APPLE_PAIRED) {
+            return extractSanitizedAppleStill(source, probe, outputStream)
+        }
         return copyRange(source, 0L, probe.cleanLength, outputStream)
+    }
+
+    /**
+     * Losslessly extracts a static still from an Apple Live Photo by zeroing Apple MakerNote
+     * Tag 17 (`0x0011` ContentIdentifier UUID) strictly in-place so the exported still preserves
+     * exact byte length, EXIF, and Apple HDRGainMap while never re-pairing with the `.mov` file.
+     */
+    private fun extractSanitizedAppleStill(
+        source: ByteSource,
+        probe: PairedStillProbe,
+        outputStream: OutputStream
+    ): Boolean {
+        return when (probe.stillContainer) {
+            StillContainerType.JPEG -> {
+                val scan = JpegStructureScanner.scanHeaders(source, 0L)
+                val headerLimit = (scan?.sosOffset ?: minOf(probe.cleanLength, 512L * 1024L))
+                    .coerceIn(0L, probe.cleanLength)
+                    .coerceAtMost(512L * 1024L)
+                    .toInt()
+                if (headerLimit > 0) {
+                    val headerBytes = source.readBytes(0L, headerLimit)
+                    if (headerBytes.size != headerLimit) return false
+                    JpegMetadataRewriter.sanitizeExifInJpegHeaderBytes(
+                        headerBytes = headerBytes,
+                        stripXiaomi0x8897 = true,
+                        stripOplusUserComment = true,
+                        stripAppleContentIdentifier = true
+                    )
+                    outputStream.write(headerBytes)
+                }
+                val remaining = probe.cleanLength - headerLimit.toLong()
+                if (remaining > 0L) copyRange(source, headerLimit.toLong(), remaining, outputStream) else true
+            }
+            StillContainerType.HEIC -> {
+                val exifItem = HeicMetadataRewriter.readPrimaryExifItem(source)
+                if (exifItem != null) {
+                    val patchedBlob = exifItem.rawBlob.copyOf()
+                    val modified = JpegMetadataRewriter.sanitizeVendorExifFlagsInPlace(
+                        buf = patchedBlob,
+                        tiffStart = exifItem.tiffOffsetInBlob,
+                        stripXiaomi0x8897 = true,
+                        stripOplusUserComment = true,
+                        stripAppleContentIdentifier = true
+                    )
+                    if (modified) {
+                        if (exifItem.fileExtents.size == 1) {
+                            val ext = exifItem.fileExtents[0]
+                            if (ext.start >= 0L && ext.endExclusive <= probe.cleanLength) {
+                                if (ext.start > 0L && !copyRange(source, 0L, ext.start, outputStream)) return false
+                                outputStream.write(patchedBlob)
+                                val tailLen = probe.cleanLength - ext.endExclusive
+                                return if (tailLen > 0L) copyRange(source, ext.endExclusive, tailLen, outputStream) else true
+                            }
+                        }
+                        val patchedTiff = patchedBlob.copyOfRange(exifItem.tiffOffsetInBlob, patchedBlob.size)
+                        return HeicMetadataRewriter.rewrite(
+                            source = source,
+                            upsertExifTiff = patchedTiff,
+                            output = outputStream
+                        )
+                    }
+                }
+                copyRange(source, 0L, probe.cleanLength, outputStream)
+            }
+        }
     }
 
     fun extractCleanVideo(

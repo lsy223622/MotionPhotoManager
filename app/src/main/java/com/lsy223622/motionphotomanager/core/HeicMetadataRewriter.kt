@@ -16,7 +16,8 @@ object HeicMetadataRewriter {
     data class ExifItemReadResult(
         val itemId: Int,
         val rawBlob: ByteArray,
-        val tiffOffsetInBlob: Int
+        val tiffOffsetInBlob: Int,
+        val fileExtents: List<ByteSpan> = emptyList()
     )
 
     private data class InfeEntry(
@@ -72,9 +73,11 @@ object HeicMetadataRewriter {
         if (ilocItem.constructionMethod != 0 || ilocItem.extents.isEmpty()) return null
 
         val out = ByteArrayOutputStream()
+        val fileExtents = mutableListOf<ByteSpan>()
         for (ext in ilocItem.extents) {
             val absOff = ilocItem.baseOffset + ext.extentOffset
             if (absOff < 0L || ext.extentLength <= 0L || absOff + ext.extentLength > source.length) return null
+            fileExtents.add(ByteSpan(absOff, ext.extentLength))
             out.write(source.readBytes(absOff, ext.extentLength.toInt()))
         }
         val blob = out.toByteArray()
@@ -82,7 +85,7 @@ object HeicMetadataRewriter {
         val headerPrefixOff = readU32BE(blob, 0).toInt()
         val tiffStart = 4 + headerPrefixOff
         if (tiffStart < 4 || tiffStart + 8 > blob.size) return null
-        return ExifItemReadResult(exifInfe.itemId, blob, tiffStart)
+        return ExifItemReadResult(exifInfe.itemId, blob, tiffStart, fileExtents)
     }
 
     /**
@@ -97,6 +100,7 @@ object HeicMetadataRewriter {
         removeTopLevelTypes: Set<String> = emptySet(),
         upsertXmpXml: String? = null,
         upsertExifTiff: ByteArray? = null,
+        sanitizeExifFlagsInPlace: Boolean = false,
         sanitizeOldXmpSpans: List<ByteSpan> = emptyList(),
         trailingBoxType: String? = null,
         trailingBoxSource: ByteSource? = null,
@@ -177,12 +181,37 @@ object HeicMetadataRewriter {
             }
         }
 
-        if (upsertExifTiff != null) {
+        // Optional strictly length-preserving in-place sanitization of vendor EXIF motion flags
+        // (Apple MakerNote Tag 17, Xiaomi 0x8897, OPPO UserComment oplus_*) when not replacing EXIF
+        var effectiveUpsertExifTiff = upsertExifTiff
+        var inPlaceExifPatch: Pair<ByteSpan, ByteArray>? = null
+        if (sanitizeExifFlagsInPlace && effectiveUpsertExifTiff == null) {
+            val existingExif = readPrimaryExifItem(source)
+            if (existingExif != null) {
+                val copy = existingExif.rawBlob.copyOf()
+                val modified = JpegMetadataRewriter.sanitizeVendorExifFlagsInPlace(
+                    buf = copy,
+                    tiffStart = existingExif.tiffOffsetInBlob,
+                    stripXiaomi0x8897 = true,
+                    stripOplusUserComment = true,
+                    stripAppleContentIdentifier = true
+                )
+                if (modified) {
+                    if (existingExif.fileExtents.size == 1) {
+                        inPlaceExifPatch = existingExif.fileExtents[0] to copy
+                    } else {
+                        effectiveUpsertExifTiff = copy.copyOfRange(existingExif.tiffOffsetInBlob, copy.size)
+                    }
+                }
+            }
+        }
+
+        if (effectiveUpsertExifTiff != null) {
             // HEIC Exif item format: 4B big-endian offset (6) + "Exif\0\0" + TIFF bytes
-            val exifBlob = ByteArrayOutputStream(10 + upsertExifTiff.size).apply {
+            val exifBlob = ByteArrayOutputStream(10 + effectiveUpsertExifTiff.size).apply {
                 write(byteArrayOf(0x00, 0x00, 0x00, 0x06))
                 write("Exif\u0000\u0000".toByteArray(StandardCharsets.US_ASCII))
-                write(upsertExifTiff)
+                write(effectiveUpsertExifTiff)
             }.toByteArray()
             exifLocalOff = newMdatPayload.size().toLong()
             exifLen = exifBlob.size.toLong()
@@ -277,13 +306,13 @@ object HeicMetadataRewriter {
             return false
         }
 
-        // Write kept boxes in order (streaming large mdat boxes, sanitizing any old XMP spans in-place)
+        // Write kept boxes in order (streaming large mdat boxes, sanitizing any old XMP/EXIF spans in-place)
         val sanitizeSorted = sanitizeOldXmpSpans.sortedBy { it.start }
         for (b in keptBoxes) {
             if (b.offset == metaBox.offset) {
                 output.write(finalMetaBytes)
             } else {
-                if (!copyBoxWithOptionalXmpSanitize(source, b, sanitizeSorted, output)) return false
+                if (!copyBoxWithOptionalPatches(source, b, sanitizeSorted, inPlaceExifPatch, output)) return false
             }
         }
 
@@ -331,26 +360,44 @@ object HeicMetadataRewriter {
         return 0L
     }
 
-    private fun copyBoxWithOptionalXmpSanitize(
+    private fun copyBoxWithOptionalPatches(
         source: ByteSource,
         box: IsoBox,
         sanitizeSorted: List<ByteSpan>,
+        inPlaceExifPatch: Pair<ByteSpan, ByteArray>?,
         output: OutputStream
     ): Boolean {
-        val overlapping = sanitizeSorted.filter { it.start >= box.offset && it.endExclusive <= box.endExclusive }
-        if (overlapping.isEmpty()) {
+        data class BoxPatch(val span: ByteSpan, val precomputedBytes: ByteArray?)
+        val patches = buildList {
+            for (san in sanitizeSorted) {
+                if (san.start >= box.offset && san.endExclusive <= box.endExclusive) {
+                    add(BoxPatch(san, null))
+                }
+            }
+            if (inPlaceExifPatch != null &&
+                inPlaceExifPatch.first.start >= box.offset &&
+                inPlaceExifPatch.first.endExclusive <= box.endExclusive
+            ) {
+                add(BoxPatch(inPlaceExifPatch.first, inPlaceExifPatch.second))
+            }
+        }.sortedBy { it.span.start }
+
+        if (patches.isEmpty()) {
             return copySpan(source, box.offset, box.size, output)
         }
         var pos = box.offset
-        for (san in overlapping) {
-            if (san.start > pos) {
-                if (!copySpan(source, pos, san.start - pos, output)) return false
+        for (patch in patches) {
+            if (patch.span.start < pos) continue
+            if (patch.span.start > pos) {
+                if (!copySpan(source, pos, patch.span.start - pos, output)) return false
             }
-            val raw = source.readBytes(san.start, san.length.toInt())
-            if (raw.size != san.length.toInt()) return false
-            val cleaned = MotionPhotoProcessor.sanitizeXmpHeader(raw)
-            output.write(cleaned)
-            pos = san.endExclusive
+            val bytesToWrite = patch.precomputedBytes ?: run {
+                val raw = source.readBytes(patch.span.start, patch.span.length.toInt())
+                if (raw.size != patch.span.length.toInt()) return false
+                MotionPhotoProcessor.sanitizeXmpHeader(raw)
+            }
+            output.write(bytesToWrite)
+            pos = patch.span.endExclusive
         }
         if (pos < box.endExclusive) {
             if (!copySpan(source, pos, box.endExclusive - pos, output)) return false

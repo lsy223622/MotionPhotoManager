@@ -118,9 +118,16 @@ class MotionPhotoDeviceVerificationTest {
                     }
                 }
 
-                // Re-inspect extracted still: must NOT detect as single-file motion photo
+                // Re-inspect extracted still: must NOT detect as single-file OR paired motion photo
                 FileByteSource(stillFile).use { extractedSrc ->
-                    assertNull("${photo.name}: extracted still must not re-detect", MotionPhotoInspector.inspect(extractedSrc))
+                    assertNull("${photo.name}: extracted still must not re-detect as single-file", MotionPhotoInspector.inspect(extractedSrc))
+                    assertNull("${photo.name}: extracted still must not re-detect as paired Live Photo", PairedLivePhotoParser.inspectStill(extractedSrc))
+                    if (photo.stillContainer == com.lsy223622.motionphotomanager.core.StillContainerType.JPEG) {
+                        assertTrue(
+                            "${photo.name}: extracted JPEG must not retain Xiaomi 0x8897 flag",
+                            !com.lsy223622.motionphotomanager.core.JpegStructureScanner.hasXiaomiMotionFlag0x8897(extractedSrc)
+                        )
+                    }
                 }
 
                 val bitmap = BitmapFactory.decodeFile(stillFile.absolutePath)

@@ -13,6 +13,7 @@ object AppleMakerNoteExifWriter {
     private const val TAG_GPS_IFD = 0x8825
     private const val TAG_INTEROP_IFD = 0xA005
     private const val TAG_MAKER_NOTE = 0x927C
+    private const val TAG_USER_COMMENT = 0x9286
     private const val TAG_XIAOMI_MOTION = 0x8897
     private const val STREAM_BUFFER_SIZE = 64 * 1024
 
@@ -76,6 +77,17 @@ object AppleMakerNoteExifWriter {
                 if (exifSubOff > 0) {
                     for (e in parseIfd(existingTiff, exifSubOff, be)) {
                         if (e.tag == TAG_MAKER_NOTE || e.tag == TAG_XIAOMI_MOTION || e.tag == TAG_INTEROP_IFD) continue
+                        if (e.tag == TAG_USER_COMMENT) {
+                            val sanitized = JpegMetadataRewriter.sanitizeOplusUserCommentForRebuild(e.rawValueBytes)
+                                ?: continue
+                            exifIfd.add(
+                                normalizeEntryToBigEndian(
+                                    e.copy(count = sanitized.size, rawValueBytes = sanitized),
+                                    be
+                                )
+                            )
+                            continue
+                        }
                         exifIfd.add(normalizeEntryToBigEndian(e, be))
                     }
                 }

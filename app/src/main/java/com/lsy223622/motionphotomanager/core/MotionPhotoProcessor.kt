@@ -103,6 +103,24 @@ object MotionPhotoProcessor {
         val removeSorted = metadata.heicRemoveBoxSpans.sortedBy { it.start }
         val sanitizeSorted = metadata.heicXmpSanitizeSpans.sortedBy { it.start }
 
+        // Also check if the HEIC Exif item carries any vendor-private motion flag (e.g. Xiaomi 0x8897,
+        // OPPO oplus_*, or Apple MakerNote Tag 17) and prepare an equal-length in-place patch if needed.
+        val exifPatch: Pair<ByteSpan, ByteArray>? = HeicMetadataRewriter.readPrimaryExifItem(source)?.let { item ->
+            if (item.fileExtents.size == 1) {
+                val copy = item.rawBlob.copyOf()
+                val modified = JpegMetadataRewriter.sanitizeVendorExifFlagsInPlace(
+                    buf = copy,
+                    tiffStart = item.tiffOffsetInBlob,
+                    stripXiaomi0x8897 = true,
+                    stripOplusUserComment = true,
+                    stripAppleContentIdentifier = true
+                )
+                if (modified) item.fileExtents[0] to copy else null
+            } else {
+                null
+            }
+        }
+
         val keptRanges = mutableListOf<ByteSpan>()
         var cursor = 0L
         for (rm in removeSorted) {
@@ -116,19 +134,28 @@ object MotionPhotoProcessor {
         }
         if (keptRanges.isEmpty()) return false
 
+        data class PatchSpan(val span: ByteSpan, val precomputedBytes: ByteArray?)
+        val allPatches = buildList {
+            for (s in sanitizeSorted) add(PatchSpan(s, null))
+            if (exifPatch != null) add(PatchSpan(exifPatch.first, exifPatch.second))
+        }.sortedBy { it.span.start }
+
         for (range in keptRanges) {
             var pos = range.start
             val rangeEnd = range.endExclusive
-            val overlappingSanitizes = sanitizeSorted.filter { it.start >= range.start && it.endExclusive <= rangeEnd }
-            for (san in overlappingSanitizes) {
-                if (san.start > pos) {
-                    if (!copySpan(source, pos, san.start - pos, outputStream)) return false
+            val overlappingPatches = allPatches.filter { it.span.start >= range.start && it.span.endExclusive <= rangeEnd }
+            for (patch in overlappingPatches) {
+                if (patch.span.start < pos) continue // skip overlapping safeguard
+                if (patch.span.start > pos) {
+                    if (!copySpan(source, pos, patch.span.start - pos, outputStream)) return false
                 }
-                val rawXmp = source.readBytes(san.start, san.length.toInt())
-                if (rawXmp.size != san.length.toInt()) return false
-                val cleaned = sanitizeXmpTextOnly(rawXmp)
-                outputStream.write(cleaned)
-                pos = san.endExclusive
+                val bytesToWrite = patch.precomputedBytes ?: run {
+                    val rawXmp = source.readBytes(patch.span.start, patch.span.length.toInt())
+                    if (rawXmp.size != patch.span.length.toInt()) return false
+                    sanitizeXmpTextOnly(rawXmp)
+                }
+                outputStream.write(bytesToWrite)
+                pos = patch.span.endExclusive
             }
             if (pos < rangeEnd) {
                 if (!copySpan(source, pos, rangeEnd - pos, outputStream)) return false
@@ -241,37 +268,14 @@ object MotionPhotoProcessor {
         val scanLength = imageData.size
         if (scanLength <= 0) return imageData
 
-        // 1. Binary surgical erasure of Xiaomi private EXIF tag 0x8897 (value 1 -> zeroed)
-        val searchLimit = minOf(scanLength, 256 * 1024)
-        val sequencesToZeroOut = listOf(
-            // Big-Endian SHORT: 88 97 00 03 00 00 00 01 00 01 00 00
-            byteArrayOf(0x88.toByte(), 0x97.toByte(), 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00),
-            // Big-Endian BYTE:  88 97 00 01 00 00 00 01 01 00 00 00
-            byteArrayOf(0x88.toByte(), 0x97.toByte(), 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00),
-            // Little-Endian SHORT: 97 88 03 00 01 00 00 00 01 00 00 00
-            byteArrayOf(0x97.toByte(), 0x88.toByte(), 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00),
-            // Little-Endian BYTE:  97 88 01 00 01 00 00 00 01 00 00 00
-            byteArrayOf(0x97.toByte(), 0x88.toByte(), 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00)
+        // 1. Structural in-place sanitization of vendor-private EXIF motion flags
+        // (Xiaomi 0x8897 for any TIFF type/endianness/value, OPPO ColorOS UserComment oplus_*)
+        JpegMetadataRewriter.sanitizeExifInJpegHeaderBytes(
+            headerBytes = imageData,
+            stripXiaomi0x8897 = true,
+            stripOplusUserComment = true,
+            stripAppleContentIdentifier = false
         )
-
-        for (seq in sequencesToZeroOut) {
-            var i = 0
-            while (i <= searchLimit - seq.size) {
-                var match = true
-                for (j in seq.indices) {
-                    if (imageData[i + j] != seq[j]) {
-                        match = false
-                        break
-                    }
-                }
-                if (match) {
-                    for (k in 0..11) {
-                        imageData[i + k] = 0x00
-                    }
-                }
-                i++
-            }
-        }
 
         // 2. Length-preserving text sanitization of MakerNote JSON & XMP motion declarations
         return sanitizeXmpTextOnly(imageData)

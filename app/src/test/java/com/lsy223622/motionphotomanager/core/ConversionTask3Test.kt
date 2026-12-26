@@ -112,11 +112,20 @@ class ConversionTask3Test {
                     val boxes = IsoBmffScanner.listTopLevelBoxes(convSrc)
                     assertEquals("mpvd", boxes.last().type)
 
-                    // Verify iloc shift kept the Exif item pointer 100% valid inside shifted mdat!
+                    // Verify iloc shift kept the Exif item pointer 100% valid inside shifted mdat,
+                    // while Apple MakerNote Tag 17 pairing UUID was neutralized in-place!
                     val shiftedExif = HeicMetadataRewriter.readPrimaryExifItem(convSrc)
                     assertNotNull("Shifted iloc Exif pointer must still point to valid TIFF!", shiftedExif)
                     assertEquals(origExif!!.rawBlob.size, shiftedExif!!.rawBlob.size)
-                    assertTrue(origExif.rawBlob.contentEquals(shiftedExif.rawBlob))
+                    assertTrue(
+                        "Apple EXIF header must remain intact",
+                        String(shiftedExif.rawBlob, StandardCharsets.ISO_8859_1).contains("Apple")
+                    )
+                    assertEquals(
+                        "Converted Android Standard HEIC must no longer carry Apple Tag 17 pairing UUID",
+                        null,
+                        PairedLivePhotoParser.inspectStill(convSrc)
+                    )
 
                     // Verify MotionPhotoInspector detects it as Android Standard HEIC with QuickTime video
                     val outMeta = MotionPhotoInspector.inspect(convSrc)

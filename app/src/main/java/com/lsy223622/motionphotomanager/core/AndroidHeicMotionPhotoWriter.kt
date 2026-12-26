@@ -45,6 +45,7 @@ object AndroidHeicMotionPhotoWriter {
             source = heicSource,
             removeTopLevelTypes = setOf("mpvd", "sefd"),
             upsertXmpXml = xmpXml,
+            sanitizeExifFlagsInPlace = true,
             sanitizeOldXmpSpans = oldMotionXmpSpans,
             trailingBoxType = "mpvd",
             trailingBoxSource = videoSource,
