@@ -11,8 +11,8 @@ android {
         applicationId = "com.lsy223622.motionphotomanager"
         minSdk = 29
         targetSdk = 36
-        versionCode = 11
-        versionName = "4.0.1"
+        versionCode = 12
+        versionName = "4.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
