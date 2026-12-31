@@ -118,6 +118,8 @@ internal fun MotionPhotoGrid(
     topContentPadding: Dp = 0.dp,
     bottomContentPadding: Dp = 8.dp,
     backdropLayer: GraphicsLayer? = null,
+    backdropInvalidationTick: () -> Int = { 0 },
+    backdropOverlay: (@Composable () -> Unit)? = null,
     pinnedDateHeaderState: PinnedDateHeaderState? = null,
     modifier: Modifier = Modifier
 ) {
@@ -330,7 +332,10 @@ internal fun MotionPhotoGrid(
         scrollState.firstVisibleItemIndex * 10_000 +
             scrollState.firstVisibleItemScrollOffset +
             photos.size * 31 +
-            selectedIds.size
+            selectedIds.size +
+            (activePreviewPhotoId?.hashCode() ?: 0) * 13 +
+            (closingPhotoId?.hashCode() ?: 0) * 17 +
+            backdropInvalidationTick() * 23
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -563,6 +568,7 @@ internal fun MotionPhotoGrid(
                 }
             }
         }
+        backdropOverlay?.invoke()
         } // End recorded grid backdrop container
 
         if (itemLabels.size > 12) {

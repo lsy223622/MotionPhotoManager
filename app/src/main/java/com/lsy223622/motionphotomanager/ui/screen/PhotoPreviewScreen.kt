@@ -5,7 +5,7 @@ import android.media.MediaPlayer
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.Surface
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -89,6 +89,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -119,6 +120,7 @@ import com.lsy223622.motionphotomanager.ui.components.CircularSelectionCheckbox
 import com.lsy223622.motionphotomanager.ui.components.FrostedBackdrop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -140,6 +142,15 @@ private enum class PreviewDragMode {
     Details,
     ZoomPan
 }
+
+private data class PredictiveBackTransform(
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val scale: Float = 1f,
+    val cornerDp: Float = 0f
+)
+
+private const val PREDICTIVE_BACK_FLIGHT_SEGMENT = 0.22f
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
@@ -166,7 +177,9 @@ internal fun MotionPhotoPreviewScreen(
     onToggleMute: () -> Unit = {},
     onDragDetails: (Float) -> Unit = {},
     onSettleDetails: (Float) -> Unit = {},
-    onSetDetailsExpanded: (Boolean) -> Unit = {}
+    onSetDetailsExpanded: (Boolean) -> Unit = {},
+    onSnapDetailsProgress: (Float) -> Unit = {},
+    onPredictiveBackProgressChanged: (Float) -> Unit = {}
 ) {
     val photo = currentPhoto ?: return
     if (photos.isEmpty()) return
@@ -180,6 +193,7 @@ internal fun MotionPhotoPreviewScreen(
     val dismissDistancePx = with(density) { 280.dp.toPx() }
     val dismissThresholdPx = with(density) { 96.dp.toPx() }
     val velocityDismissDragMinPx = with(density) { 24.dp.toPx() }
+    val maxClosingVelocityPx = with(density) { 1500.dp.toPx() }
     val scope = rememberCoroutineScope()
 
     DisposableEffect(Unit) {
@@ -265,12 +279,39 @@ internal fun MotionPhotoPreviewScreen(
     var topBarHeightPx by remember { mutableIntStateOf(0) }
     val isDetailsOpen = detailsProgress > 0.05f
     var isAllPhotosStripExpanded by remember { mutableStateOf(false) }
+    val dismissBackProgress = remember { Animatable(0f) }
+    var dismissBackReboundJob by remember { mutableStateOf<Job?>(null) }
+    val allPhotosBackProgress = remember { Animatable(0f) }
+    var allPhotosBackReboundJob by remember { mutableStateOf<Job?>(null) }
     val currentIsDetailsOpen by rememberUpdatedState(isDetailsOpen)
     val currentIsAllPhotosStripExpanded by rememberUpdatedState(isAllPhotosStripExpanded)
+    val currentDetailsProgress by rememberUpdatedState(detailsProgress)
     val currentOnDragDetails by rememberUpdatedState(onDragDetails)
     val currentOnSettleDetails by rememberUpdatedState(onSettleDetails)
     val currentOnSetDetailsExpanded by rememberUpdatedState(onSetDetailsExpanded)
+    val currentOnSnapDetailsProgress by rememberUpdatedState(onSnapDetailsProgress)
+    val currentOnPredictiveBackProgressChanged by rememberUpdatedState(onPredictiveBackProgressChanged)
     val currentOnToggleImmersive by rememberUpdatedState(onToggleImmersive)
+
+    LaunchedEffect(Unit) {
+        snapshotFlow { dismissBackProgress.value }.collect { progress ->
+            currentOnPredictiveBackProgressChanged(progress)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            currentOnPredictiveBackProgressChanged(0f)
+        }
+    }
+
+    LaunchedEffect(isAllPhotosStripExpanded) {
+        if (isAllPhotosStripExpanded) {
+            allPhotosBackReboundJob?.cancel()
+            allPhotosBackReboundJob = null
+            allPhotosBackProgress.snapTo(0f)
+        }
+    }
 
     LaunchedEffect(isImmersive, isDetailsOpen) {
         if (isImmersive || isDetailsOpen) {
@@ -310,8 +351,41 @@ internal fun MotionPhotoPreviewScreen(
         return Rect(left = cx - w / 2f, top = cy - h / 2f, right = cx + w / 2f, bottom = cy + h / 2f)
     }
 
+    fun computePredictiveBackTransform(
+        targetPhoto: MotionPhoto,
+        baseRect: Rect,
+        progress: Float
+    ): PredictiveBackTransform {
+        val p = progress.coerceIn(0f, 1f)
+        if (p <= 0.001f) return PredictiveBackTransform()
+        val t = p * PREDICTIVE_BACK_FLIGHT_SEGMENT
+        val dest = boundsRegistry.getBounds(targetPhoto.id)
+        val offsetX: Float
+        val offsetY: Float
+        val scale: Float
+        if (dest != null && baseRect.width > 1f && baseRect.height > 1f) {
+            offsetX = (dest.center.x - baseRect.center.x) * t
+            offsetY = (dest.center.y - baseRect.center.y) * t
+            val destScale = minOf(dest.width / baseRect.width, dest.height / baseRect.height)
+                .coerceIn(0.15f, 0.70f)
+            scale = lerpFloat(1f, destScale, t)
+        } else {
+            offsetX = 0f
+            offsetY = 0f
+            scale = lerpFloat(1f, 0.55f, t)
+        }
+        val cornerDp = lerpFloat(0f, GridThumbnailCornerRadius.value, p * 0.6f)
+            .coerceIn(0f, GridThumbnailCornerRadius.value)
+        return PredictiveBackTransform(
+            offsetX = offsetX,
+            offsetY = offsetY,
+            scale = scale,
+            cornerDp = cornerDp
+        )
+    }
+
     fun currentScrimAlpha(): Float {
-        return when (phase) {
+        val base = when (phase) {
             PreviewPhase.Opening -> {
                 lerpFloat(heroStartScrimAlpha, heroEndScrimAlpha, transitionProgress.value).coerceIn(0f, 1f)
             }
@@ -322,6 +396,8 @@ internal fun MotionPhotoPreviewScreen(
                 (1f - dismissProgress() * 0.85f).coerceIn(0f, 1f)
             }
         }
+        val backFactor = 1f - dismissBackProgress.value.coerceIn(0f, 1f) * 0.45f
+        return (base * backFactor).coerceIn(0f, 1f)
     }
 
     val immersiveChromeAlpha by animateFloatAsState(
@@ -336,7 +412,8 @@ internal fun MotionPhotoPreviewScreen(
             PreviewPhase.InterruptDragging -> (interruptBaseChromeAlpha * (1f - interruptDismissProgress() * 2.5f)).coerceIn(0f, 1f)
             PreviewPhase.Settled -> (1f - dismissProgress() * 2.5f).coerceIn(0f, 1f)
         }
-        return (base * immersiveChromeAlpha).coerceIn(0f, 1f)
+        val backFactor = (1f - dismissBackProgress.value.coerceIn(0f, 1f) * 2.2f).coerceIn(0f, 1f)
+        return (base * immersiveChromeAlpha * backFactor).coerceIn(0f, 1f)
     }
 
     fun startClosing(
@@ -344,7 +421,8 @@ internal fun MotionPhotoPreviewScreen(
         startRect: Rect,
         startCornerDp: Float,
         startScrimAlpha: Float,
-        startChromeAlpha: Float
+        startChromeAlpha: Float,
+        initialVelocity: Offset = Offset.Zero
     ) {
         openingJob?.cancel()
         openingJob = null
@@ -357,6 +435,10 @@ internal fun MotionPhotoPreviewScreen(
         insetsController.isAppearanceLightStatusBars = !darkTheme
         insetsController.isAppearanceLightNavigationBars = !darkTheme
 
+        val clampedVelocity = Offset(
+            x = initialVelocity.x.coerceIn(-maxClosingVelocityPx, maxClosingVelocityPx),
+            y = initialVelocity.y.coerceIn(-maxClosingVelocityPx, maxClosingVelocityPx)
+        )
         val flight = ClosingPhotoFlight(
             id = System.nanoTime(),
             photo = targetPhoto,
@@ -368,7 +450,8 @@ internal fun MotionPhotoPreviewScreen(
             totalCount = photos.size,
             isSelected = selectedIds.contains(targetPhoto.id),
             isMuted = isMuted,
-            showSelectionControls = selectedIds.isNotEmpty()
+            showSelectionControls = selectedIds.isNotEmpty(),
+            initialVelocity = clampedVelocity
         )
         onStartClosing(flight)
     }
@@ -459,72 +542,136 @@ internal fun MotionPhotoPreviewScreen(
     val activeVideoPath = previewVideoPaths[activePhoto.id]
     val isSelected = selectedIds.contains(activePhoto.id)
 
-    BackHandler {
-        if (isAllPhotosStripExpanded) {
+    PredictiveBackHandler(enabled = !isAllPhotosStripExpanded && !isDetailsOpen) { backEvents ->
+        dismissBackReboundJob?.cancel()
+        dismissBackReboundJob = null
+        togglePlay = false
+        pressPlay = false
+        try {
+            backEvents.collect { event ->
+                dismissBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+            }
+            val resolvedSize = if (viewportSize.width > 0 && viewportSize.height > 0) {
+                viewportSize
+            } else {
+                boundsRegistry.rootSize
+            }
+            val backP = dismissBackProgress.value.coerceIn(0f, 1f)
+            when (phase) {
+                PreviewPhase.Opening -> {
+                    val t = transitionProgress.value
+                    val start = heroStartRect
+                    val end = heroEndRect ?: computePreviewTargetRect(
+                        viewportSize = resolvedSize,
+                        photoAspectRatio = resolvePhotoAspectRatio(heroPhoto),
+                        verticalOffsetPx = verticalOffsetPx
+                    )
+                    val baseRect = if (start != null) lerpRect(start, end, t) else end
+                    val backTransform = computePredictiveBackTransform(heroPhoto, baseRect, backP)
+                    val w = baseRect.width * backTransform.scale
+                    val h = baseRect.height * backTransform.scale
+                    val cx = baseRect.center.x + backTransform.offsetX
+                    val cy = baseRect.center.y + backTransform.offsetY
+                    val currentRect = Rect(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
+                    startClosing(
+                        targetPhoto = heroPhoto,
+                        startRect = currentRect,
+                        startCornerDp = maxOf(lerpFloat(heroStartCornerDp, heroEndCornerDp, t), backTransform.cornerDp),
+                        startScrimAlpha = currentScrimAlpha(),
+                        startChromeAlpha = currentChromeAlpha()
+                    )
+                }
+                PreviewPhase.InterruptDragging -> {
+                    val baseRect = currentInterruptRect()
+                    val backTransform = computePredictiveBackTransform(heroPhoto, baseRect, backP)
+                    val w = baseRect.width * backTransform.scale
+                    val h = baseRect.height * backTransform.scale
+                    val cx = baseRect.center.x + backTransform.offsetX
+                    val cy = baseRect.center.y + backTransform.offsetY
+                    val currentRect = Rect(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
+                    val corner = maxOf(
+                        (interruptBaseCornerDp + interruptDismissProgress() * 5f).coerceIn(0f, GridThumbnailCornerRadius.value),
+                        backTransform.cornerDp
+                    )
+                    startClosing(
+                        targetPhoto = heroPhoto,
+                        startRect = currentRect,
+                        startCornerDp = corner,
+                        startScrimAlpha = currentScrimAlpha(),
+                        startChromeAlpha = currentChromeAlpha()
+                    )
+                }
+                PreviewPhase.Settled -> {
+                    val baseRect = computePreviewTargetRect(
+                        viewportSize = resolvedSize,
+                        photoAspectRatio = resolvePhotoAspectRatio(activePhoto),
+                        verticalOffsetPx = verticalOffsetPx
+                    )
+                    val backTransform = computePredictiveBackTransform(activePhoto, baseRect, backP)
+                    val progress = dismissProgress()
+                    val dragScale = (1f - 0.30f * progress) * backTransform.scale
+                    val currentScale = dragScale * activeZoomScale
+                    val w = baseRect.width * currentScale
+                    val h = baseRect.height * currentScale
+                    val cx = baseRect.center.x + dragOffsetX + activeZoomOffsetX * dragScale + backTransform.offsetX
+                    val cy = baseRect.center.y + dragOffsetY + activeZoomOffsetY * dragScale + backTransform.offsetY
+                    val currentRect = Rect(
+                        left = cx - w / 2f,
+                        top = cy - h / 2f,
+                        right = cx + w / 2f,
+                        bottom = cy + h / 2f
+                    )
+                    startClosing(
+                        targetPhoto = activePhoto,
+                        startRect = currentRect,
+                        startCornerDp = maxOf((progress * 5f).coerceIn(0f, 5f), backTransform.cornerDp),
+                        startScrimAlpha = currentScrimAlpha(),
+                        startChromeAlpha = currentChromeAlpha()
+                    )
+                }
+            }
+        } catch (_: CancellationException) {
+            dismissBackReboundJob = scope.launch {
+                dismissBackProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+            }
+        }
+    }
+
+    PredictiveBackHandler(enabled = isDetailsOpen && !isAllPhotosStripExpanded) { backEvents ->
+        val startProgress = currentDetailsProgress.coerceIn(0.05f, 1f)
+        try {
+            backEvents.collect { event ->
+                val p = event.progress.coerceIn(0f, 1f)
+                currentOnSnapDetailsProgress((startProgress * (1f - p * 0.55f)).coerceIn(0f, 1f))
+            }
+            currentOnSetDetailsExpanded(false)
+        } catch (_: CancellationException) {
+            currentOnSetDetailsExpanded(true)
+        }
+    }
+
+    PredictiveBackHandler(enabled = isAllPhotosStripExpanded) { backEvents ->
+        allPhotosBackReboundJob?.cancel()
+        allPhotosBackReboundJob = null
+        try {
+            backEvents.collect { event ->
+                allPhotosBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+            }
             isAllPhotosStripExpanded = false
-            return@BackHandler
-        }
-        if (isDetailsOpen) {
-            onSetDetailsExpanded(false)
-            return@BackHandler
-        }
-        val resolvedSize = if (viewportSize.width > 0 && viewportSize.height > 0) {
-            viewportSize
-        } else {
-            boundsRegistry.rootSize
-        }
-        when (phase) {
-            PreviewPhase.Opening -> {
-                val t = transitionProgress.value
-                val start = heroStartRect
-                val end = heroEndRect ?: computePreviewTargetRect(
-                    viewportSize = resolvedSize,
-                    photoAspectRatio = resolvePhotoAspectRatio(heroPhoto),
-                    verticalOffsetPx = verticalOffsetPx
-                )
-                val currentRect = if (start != null) lerpRect(start, end, t) else end
-                startClosing(
-                    targetPhoto = heroPhoto,
-                    startRect = currentRect,
-                    startCornerDp = lerpFloat(heroStartCornerDp, heroEndCornerDp, t),
-                    startScrimAlpha = lerpFloat(heroStartScrimAlpha, heroEndScrimAlpha, t),
-                    startChromeAlpha = currentChromeAlpha()
-                )
-            }
-            PreviewPhase.InterruptDragging -> {
-                val corner = (interruptBaseCornerDp + interruptDismissProgress() * 5f).coerceIn(0f, GridThumbnailCornerRadius.value)
-                startClosing(
-                    targetPhoto = heroPhoto,
-                    startRect = currentInterruptRect(),
-                    startCornerDp = corner,
-                    startScrimAlpha = currentScrimAlpha(),
-                    startChromeAlpha = currentChromeAlpha()
-                )
-            }
-            PreviewPhase.Settled -> {
-                val baseRect = computePreviewTargetRect(
-                    viewportSize = resolvedSize,
-                    photoAspectRatio = resolvePhotoAspectRatio(activePhoto),
-                    verticalOffsetPx = verticalOffsetPx
-                )
-                val progress = dismissProgress()
-                val currentScale = (1f - 0.30f * progress) * activeZoomScale
-                val w = baseRect.width * currentScale
-                val h = baseRect.height * currentScale
-                val cx = baseRect.center.x + dragOffsetX + activeZoomOffsetX
-                val cy = baseRect.center.y + dragOffsetY + activeZoomOffsetY
-                val currentRect = Rect(
-                    left = cx - w / 2f,
-                    top = cy - h / 2f,
-                    right = cx + w / 2f,
-                    bottom = cy + h / 2f
-                )
-                startClosing(
-                    targetPhoto = activePhoto,
-                    startRect = currentRect,
-                    startCornerDp = (progress * 5f).coerceIn(0f, 5f),
-                    startScrimAlpha = currentScrimAlpha(),
-                    startChromeAlpha = currentChromeAlpha()
+        } catch (_: CancellationException) {
+            allPhotosBackReboundJob = scope.launch {
+                allPhotosBackProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
                 )
             }
         }
@@ -583,7 +730,8 @@ internal fun MotionPhotoPreviewScreen(
                     phase == PreviewPhase.Settled &&
                     shouldPlay &&
                     isPagePlayerReady &&
-                    !isDraggingToDismiss
+                    !isDraggingToDismiss &&
+                    dismissBackProgress.value <= 0.001f
                 val canRevealPageVideo = shouldRunPagePlayer && hasRenderedVideoFrame
 
                 LaunchedEffect(isActivePage, isPagePlayerReady) {
@@ -699,10 +847,29 @@ internal fun MotionPhotoPreviewScreen(
                 val dragTransformModifier = if (isActivePage) {
                     Modifier.graphicsLayer {
                         val progress = dismissProgress()
-                        val dragScale = 1f - 0.30f * progress
-                        val dragCornerDp = (progress * 5f).coerceIn(0f, 5f)
-                        translationX = dragOffsetX
-                        translationY = dragOffsetY
+                        val backP = dismissBackProgress.value.coerceIn(0f, 1f)
+                        val resolvedSize = if (viewportSize.width > 0 && viewportSize.height > 0) {
+                            viewportSize
+                        } else {
+                            boundsRegistry.rootSize
+                        }
+                        val backTransform = if (backP > 0.001f && resolvedSize.width > 0 && resolvedSize.height > 0) {
+                            val baseRect = computePreviewTargetRect(
+                                viewportSize = resolvedSize,
+                                photoAspectRatio = photoAspectRatio,
+                                verticalOffsetPx = verticalOffsetPx
+                            )
+                            computePredictiveBackTransform(pagePhoto, baseRect, backP)
+                        } else {
+                            PredictiveBackTransform()
+                        }
+                        val dragScale = (1f - 0.30f * progress) * backTransform.scale
+                        val dragCornerDp = maxOf(
+                            (progress * 5f).coerceIn(0f, 5f),
+                            backTransform.cornerDp
+                        )
+                        translationX = dragOffsetX + backTransform.offsetX
+                        translationY = dragOffsetY + backTransform.offsetY
                         scaleX = dragScale
                         scaleY = dragScale
                         if (dragCornerDp > 0.1f) {
@@ -860,7 +1027,8 @@ internal fun MotionPhotoPreviewScreen(
                             if (dragMode == PreviewDragMode.Details) {
                                 currentOnSettleDetails(velocityTracker.calculateVelocity().y)
                             } else if (dragMode == PreviewDragMode.Dismiss) {
-                                val velocityY = velocityTracker.calculateVelocity().y
+                                val velocity = velocityTracker.calculateVelocity()
+                                val velocityY = velocity.y
                                 val shouldDismiss = dragOffsetY > dismissThresholdPx ||
                                     (velocityY > 1100f && dragOffsetY > velocityDismissDragMinPx)
 
@@ -888,7 +1056,8 @@ internal fun MotionPhotoPreviewScreen(
                                         startRect = releaseRect,
                                         startCornerDp = dragCornerDp,
                                         startScrimAlpha = currentScrimAlpha(),
-                                        startChromeAlpha = currentChromeAlpha()
+                                        startChromeAlpha = currentChromeAlpha(),
+                                        initialVelocity = Offset(velocity.x, velocity.y)
                                     )
                                 } else {
                                     isDraggingToDismiss = false
@@ -1170,7 +1339,8 @@ internal fun MotionPhotoPreviewScreen(
                             }
 
                             if (isDraggingDown) {
-                                val velocityY = velocityTracker.calculateVelocity().y
+                                val velocity = velocityTracker.calculateVelocity()
+                                val velocityY = velocity.y
                                 val releaseRect = currentInterruptRect()
                                 val releaseCorner = (interruptBaseCornerDp + interruptDismissProgress() * 5f)
                                     .coerceIn(0f, GridThumbnailCornerRadius.value)
@@ -1185,7 +1355,8 @@ internal fun MotionPhotoPreviewScreen(
                                         startRect = releaseRect,
                                         startCornerDp = releaseCorner,
                                         startScrimAlpha = releaseScrim,
-                                        startChromeAlpha = releaseChrome
+                                        startChromeAlpha = releaseChrome,
+                                        initialVelocity = Offset(velocity.x, velocity.y)
                                     )
                                 } else {
                                     val resolvedSize = if (viewportSize.width > 0 && viewportSize.height > 0) {
@@ -1293,6 +1464,13 @@ internal fun MotionPhotoPreviewScreen(
                         selectedIds = selectedIds,
                         onSelectPhoto = { targetPhoto ->
                             onPhotoChanged(targetPhoto)
+                        },
+                        modifier = Modifier.graphicsLayer {
+                            val p = allPhotosBackProgress.value.coerceIn(0f, 1f)
+                            scaleX = 1f - 0.04f * p
+                            scaleY = 1f - 0.18f * p
+                            alpha = (1f - 0.65f * p).coerceIn(0f, 1f)
+                            transformOrigin = TransformOrigin(0.5f, 0f)
                         }
                     )
                 }
@@ -1302,18 +1480,104 @@ internal fun MotionPhotoPreviewScreen(
 }
 
 @Composable
+internal fun ClosingPhotoBackdropItem(
+    playback: ClosingFlightPlayback,
+    boundsRegistry: PhotoBoundsRegistry
+) {
+    val flight = playback.flight
+    val context = LocalContext.current
+    val requestWidth = flight.startRect.width.roundToInt().coerceAtLeast(1)
+    val requestHeight = flight.startRect.height.roundToInt().coerceAtLeast(1)
+    val imageRequest = remember(flight.photo.uri, flight.photo.id, requestWidth, requestHeight) {
+        ImageRequest.Builder(context)
+            .data(flight.photo.uri)
+            .memoryCacheKey("photo_cache_${flight.photo.id}")
+            .placeholderMemoryCacheKey("photo_cache_${flight.photo.id}")
+            .crossfade(false)
+            .size(requestWidth, requestHeight)
+            .build()
+    }
+    val tintColor = MaterialTheme.colorScheme.primary
+    val overlayAlphaProvider = {
+        if (!playback.hasLiveDest) {
+            0f
+        } else {
+            computeSelectionOverlayAlpha((flight.startScrimAlpha * (1f - playback.progress.value)).coerceIn(0f, 1f))
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .layout { measurable, constraints ->
+                val t = playback.progress.value.coerceIn(0f, 1f)
+                val rect = playback.computeRect(boundsRegistry, constraints.maxWidth, constraints.maxHeight)
+                val cornerDp = lerpFloat(flight.startCornerDp, GridThumbnailCornerRadius.value, t)
+                val targetWidth = rect.width.roundToInt().coerceAtLeast(1)
+                val targetHeight = rect.height.roundToInt().coerceAtLeast(1)
+                val placeable = measurable.measure(Constraints.fixed(targetWidth, targetHeight))
+
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    placeable.placeWithLayer(
+                        x = rect.left.roundToInt(),
+                        y = rect.top.roundToInt()
+                    ) {
+                        if (!playback.hasLiveDest) {
+                            alpha = 0f
+                        }
+                        if (cornerDp > 0.1f) {
+                            shape = ContinuousRoundedRectangle(cornerDp.dp)
+                            clip = true
+                        }
+                    }
+                }
+            }
+    ) {
+        AsyncImage(
+            model = imageRequest,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        if (flight.isSelected) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val overlayAlpha = overlayAlphaProvider()
+                        if (overlayAlpha > 0.004f) {
+                            drawRect(tintColor.copy(alpha = 0.28f * overlayAlpha))
+                        }
+                    }
+            )
+        }
+        if (flight.showSelectionControls) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .graphicsLayer { alpha = overlayAlphaProvider() }
+            ) {
+                CircularSelectionCheckbox(
+                    state = if (flight.isSelected) CircleCheckState.Checked else CircleCheckState.Unchecked,
+                    onClick = null,
+                    uncheckedColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun ClosingPhotoOverlay(
-    flight: ClosingPhotoFlight,
+    playback: ClosingFlightPlayback,
     boundsRegistry: PhotoBoundsRegistry,
     onFinished: () -> Unit
 ) {
-    val progress = remember(flight.id) { Animatable(0f) }
-    var lastValidDestRect by remember(flight.id) {
-        mutableStateOf(boundsRegistry.getBounds(flight.photo.id))
-    }
-    var hasLiveDest by remember(flight.id) {
-        mutableStateOf(boundsRegistry.getBounds(flight.photo.id) != null)
-    }
+    val flight = playback.flight
+    val progress = playback.progress
+    val momentumOffsetX = playback.momentumOffsetX
+    val momentumOffsetY = playback.momentumOffsetY
     var clippedBelowTopChrome by remember(flight.id) {
         val initialClipY = boundsRegistry.topChromeClipY
         mutableStateOf(initialClipY > 0f && flight.startRect.top >= initialClipY)
@@ -1326,8 +1590,38 @@ internal fun ClosingPhotoOverlay(
 
     LaunchedEffect(flight.id) {
         progress.snapTo(0f)
+        momentumOffsetX.snapTo(0f)
+        momentumOffsetY.snapTo(0f)
         try {
-            progress.animateTo(1f, previewSpring())
+            coroutineScope {
+                launch { progress.animateTo(1f, previewSpring()) }
+                if (abs(flight.initialVelocity.x) > 1f) {
+                    launch {
+                        momentumOffsetX.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = 420f,
+                                visibilityThreshold = 0.5f
+                            ),
+                            initialVelocity = flight.initialVelocity.x
+                        )
+                    }
+                }
+                if (abs(flight.initialVelocity.y) > 1f) {
+                    launch {
+                        momentumOffsetY.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = 420f,
+                                visibilityThreshold = 0.5f
+                            ),
+                            initialVelocity = flight.initialVelocity.y
+                        )
+                    }
+                }
+            }
         } finally {
             onFinished()
         }
@@ -1360,7 +1654,7 @@ internal fun ClosingPhotoOverlay(
 
         val tintColor = MaterialTheme.colorScheme.primary
         val closingOverlayAlphaProvider = {
-            if (!hasLiveDest) {
+            if (!playback.hasLiveDest) {
                 0f
             } else {
                 computeSelectionOverlayAlpha((flight.startScrimAlpha * (1f - progress.value)).coerceIn(0f, 1f))
@@ -1373,7 +1667,7 @@ internal fun ClosingPhotoOverlay(
                 if (clippedBelowTopChrome) {
                     0f
                 } else {
-                    (flight.startScrimAlpha * (1f - progress.value)).coerceIn(0f, 1f)
+                    (1f - progress.value * 1.4f).coerceIn(0f, 1f)
                 }
             }
         ) {
@@ -1382,27 +1676,8 @@ internal fun ClosingPhotoOverlay(
                     .fillMaxSize()
                     .layout { measurable, constraints ->
                         val t = progress.value.coerceIn(0f, 1f)
+                        val rect = playback.computeRect(boundsRegistry, constraints.maxWidth, constraints.maxHeight)
                         val liveDest = boundsRegistry.getBounds(flight.photo.id)
-                        hasLiveDest = liveDest != null
-                        if (liveDest != null) {
-                            lastValidDestRect = liveDest
-                        }
-                        val dest = liveDest ?: lastValidDestRect
-                        val rect = if (dest != null) {
-                            lerpRect(flight.startRect, dest, t)
-                        } else {
-                            val fallbackW = flight.startRect.width * 0.55f
-                            val fallbackH = flight.startRect.height * 0.55f
-                            val cx = constraints.maxWidth / 2f
-                            val cy = constraints.maxHeight / 2f
-                            val centerEndRect = Rect(
-                                left = cx - fallbackW / 2f,
-                                top = cy - fallbackH / 2f,
-                                right = cx + fallbackW / 2f,
-                                bottom = cy + fallbackH / 2f
-                            )
-                            lerpRect(flight.startRect, centerEndRect, t)
-                        }
                         val topChromeClipY = boundsRegistry.topChromeClipY
                         if (liveDest != null) {
                             destPartiallyCoveredByTopChrome = topChromeClipY > 0f && liveDest.top < topChromeClipY

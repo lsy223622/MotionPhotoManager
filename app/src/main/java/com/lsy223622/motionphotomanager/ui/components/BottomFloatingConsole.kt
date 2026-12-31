@@ -10,10 +10,12 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColor
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateDpAsState
@@ -78,6 +80,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -118,7 +121,10 @@ import com.lsy223622.motionphotomanager.core.MotionPhotoFormat
 import com.lsy223622.motionphotomanager.data.MotionPhoto
 import com.lsy223622.motionphotomanager.data.MotionPhotoProcessingMode
 import com.lsy223622.motionphotomanager.ui.UiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -162,6 +168,7 @@ fun BottomFloatingConsole(
     onPreviewPhoto: (MotionPhoto) -> Unit,
     isImmersiveInPreview: Boolean = false,
     detailsProgressInPreview: Float = 0f,
+    previewBackProgress: Float = 0f,
     backdropLayer: GraphicsLayer? = null,
     backdropInvalidationKey: () -> Int = { 0 },
     onDragDetails: (Float) -> Unit = {},
@@ -178,7 +185,7 @@ fun BottomFloatingConsole(
     val effectiveDetailsProgress = if (isInPreview) detailsProgressInPreview.coerceIn(0f, 1f) else 0f
     val isDetailsVisible = effectiveDetailsProgress > 0.005f
     val isZeroSelectionDetails = isInPreview && !showExpandedConsole && isDetailsVisible
-    val isHiddenInPreview = isInPreview && ((!showExpandedConsole && !isDetailsVisible) || isImmersiveInPreview)
+    val isHiddenInPreview = isInPreview && (!showExpandedConsole || isImmersiveInPreview)
     val isFilmstripMode = isInPreview && (showExpandedConsole || isDetailsVisible)
     val density = LocalDensity.current
     val thumbItemWidthPx = with(density) { 44.dp.roundToPx() }
@@ -214,6 +221,40 @@ fun BottomFloatingConsole(
         uiState.isConfirming && isSelecting -> ConsoleMode.Confirming
         isSelecting -> ConsoleMode.Selecting
         else -> ConsoleMode.Idle
+    }
+    val confirmBackScope = rememberCoroutineScope()
+    val confirmBackProgress = remember { Animatable(0f) }
+    var confirmBackReboundJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(consoleMode) {
+        if (consoleMode != ConsoleMode.Confirming) {
+            confirmBackReboundJob?.cancel()
+            confirmBackReboundJob = null
+            confirmBackProgress.snapTo(0f)
+        }
+    }
+
+    PredictiveBackHandler(
+        enabled = !isInPreview && consoleMode == ConsoleMode.Confirming && !showClearSelectionDialog
+    ) { backEvents ->
+        confirmBackReboundJob?.cancel()
+        confirmBackReboundJob = null
+        try {
+            backEvents.collect { event ->
+                confirmBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+            }
+            onSetConfirming(false)
+        } catch (_: CancellationException) {
+            confirmBackReboundJob = confirmBackScope.launch {
+                confirmBackProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+            }
+        }
     }
     val consoleTransition = updateTransition(
         targetState = consoleMode,
@@ -280,16 +321,17 @@ fun BottomFloatingConsole(
         animationSpec = tween(durationMillis = 180),
         label = "ConsoleAlpha"
     )
-    val resolvedConsoleTranslationY = if (isInPreview && !showExpandedConsole && isDetailsVisible) {
+    val effectivePreviewBack = if (isInPreview) previewBackProgress.coerceIn(0f, 1f) else 0f
+    val resolvedConsoleTranslationY = (if (isInPreview && !showExpandedConsole && isDetailsVisible) {
         0.dp
     } else {
         consoleTranslationY
-    }
-    val resolvedConsoleAlpha = if (isInPreview && !showExpandedConsole && isDetailsVisible) {
+    }) + (20.dp * effectivePreviewBack)
+    val resolvedConsoleAlpha = (if (isInPreview && !showExpandedConsole && isDetailsVisible) {
         if (isImmersiveInPreview) 0f else effectiveDetailsProgress
     } else {
         consoleAlpha
-    }
+    }) * (1f - effectivePreviewBack * 2.2f).coerceIn(0f, 1f)
     val bottomActionRowAlpha by animateFloatAsState(
         targetValue = if (isFilmstripMode) 0f else 1f,
         animationSpec = tween(durationMillis = 160),
@@ -595,7 +637,12 @@ fun BottomFloatingConsole(
                 overlayColor = frostedOverlayColor,
                 fallbackOverlayColor = frostedFallbackColor,
                 blurRadius = 24.dp,
-                invalidationKey = backdropInvalidationKey,
+                invalidationKey = {
+                    backdropInvalidationKey() * 31 +
+                        resolvedConsoleTranslationY.value.roundToInt() * 7 +
+                        resolvedConsoleHeight.value.roundToInt() * 3 +
+                        (if (isInPreview) 1 else 0)
+                },
                 modifier = Modifier.matchParentSize()
             )
             AnimatedVisibility(
@@ -957,22 +1004,38 @@ fun BottomFloatingConsole(
 
                 Spacer(modifier = Modifier.weight(1f))
 
+                val confirmBackP = if (consoleMode == ConsoleMode.Confirming) {
+                    confirmBackProgress.value.coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                val effectiveCancelWidth = cancelButtonWidth * (1f - 0.35f * confirmBackP)
+                val effectiveCancelAlpha = (cancelButtonAlpha * (1f - 0.70f * confirmBackP)).coerceIn(0f, 1f)
+                val effectiveButtonsGap = actionButtonsGap * (1f - 0.35f * confirmBackP)
+
                 Row(
                     modifier = Modifier.height(48.dp),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        modifier = Modifier.width(cancelButtonWidth).fillMaxHeight()
+                        modifier = Modifier.width(effectiveCancelWidth).fillMaxHeight()
                     ) {
-                        if (cancelButtonWidth > 0.dp) {
+                        if (effectiveCancelWidth > 0.dp) {
                             Button(
                                 onClick = { onSetConfirming(false) },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.secondary,
                                     contentColor = MaterialTheme.colorScheme.onSecondary
                                 ),
-                                modifier = Modifier.fillMaxSize().alpha(cancelButtonAlpha),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val s = 1f - 0.10f * confirmBackP
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                                    .alpha(effectiveCancelAlpha),
                                 shape = ContinuousRoundedRectangle(25.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                             ) {
@@ -986,7 +1049,7 @@ fun BottomFloatingConsole(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(actionButtonsGap))
+                    Spacer(modifier = Modifier.width(effectiveButtonsGap))
 
                     Box(
                         modifier = Modifier.width(confirmButtonWidth).fillMaxHeight()

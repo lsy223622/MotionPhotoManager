@@ -12,6 +12,7 @@ import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -76,8 +77,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -119,11 +122,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -135,6 +134,8 @@ import com.lsy223622.motionphotomanager.ui.MotionPhotoViewModel
 import com.lsy223622.motionphotomanager.ui.PhotoSortMode
 import com.lsy223622.motionphotomanager.ui.components.BottomFloatingConsole
 import com.lsy223622.motionphotomanager.ui.components.FrostedBackdrop
+import com.lsy223622.motionphotomanager.ui.screen.ClosingFlightPlayback
+import com.lsy223622.motionphotomanager.ui.screen.ClosingPhotoBackdropItem
 import com.lsy223622.motionphotomanager.ui.screen.ClosingPhotoFlight
 import com.lsy223622.motionphotomanager.ui.screen.ClosingPhotoOverlay
 import com.lsy223622.motionphotomanager.ui.screen.DateGroupHeader
@@ -150,8 +151,17 @@ import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByTimestampAsc
 import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByTimestampDesc
 import com.lsy223622.motionphotomanager.ui.screen.sortPhotosByVideoSizeDesc
 import com.lsy223622.motionphotomanager.ui.theme.MotionPhotoManagerTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import android.graphics.Color as AndroidColor
+
+private enum class HomeTopBarMenu {
+    WorkMode,
+    Sort,
+    Help
+}
 
 private val FloatingConsoleBottomPadding = 32.dp
 private val FloatingConsoleExpandedHeight = 140.dp
@@ -264,11 +274,33 @@ class MainActivity : ComponentActivity() {
                 var homeTopBarHeightPx by remember { mutableIntStateOf(0) }
                 val density = LocalDensity.current
                 val homeTopBarHeightDp = with(density) { homeTopBarHeightPx.toDp() }
+                var closingFlight by remember { mutableStateOf<ClosingPhotoFlight?>(null) }
+                val closingPlayback = remember(closingFlight?.id) {
+                    closingFlight?.let { flight ->
+                        ClosingFlightPlayback(
+                            flight = flight,
+                            initialDestRect = boundsRegistry.getBounds(flight.photo.id)
+                        )
+                    }
+                }
+                val closingBackdropTick: () -> Int = {
+                    val pb = closingPlayback
+                    if (pb != null) {
+                        (pb.progress.value * 10_000f).roundToInt() +
+                            pb.momentumOffsetX.value.roundToInt() * 7 +
+                            pb.momentumOffsetY.value.roundToInt() * 11
+                    } else {
+                        0
+                    }
+                }
                 val homeBackdropInvalidationKey: () -> Int = {
                     gridScrollState.firstVisibleItemIndex * 10_000 +
                         gridScrollState.firstVisibleItemScrollOffset +
                         uiState.photos.size * 31 +
-                        uiState.selectedIds.size
+                        uiState.selectedIds.size +
+                        (if (uiState.previewPhoto != null) 1 else 0) * 13 +
+                        (if (closingFlight != null) 1 else 0) * 17 +
+                        closingBackdropTick() * 23
                 }
                 val view = LocalView.current
                 val orderedPhotos = remember(uiState.photos, uiState.sortMode) {
@@ -280,14 +312,20 @@ class MainActivity : ComponentActivity() {
                         PhotoSortMode.FILE_SIZE_DESC -> sortPhotosByFileSizeDesc(uiState.photos)
                     }
                 }
-                var closingFlight by remember { mutableStateOf<ClosingPhotoFlight?>(null) }
                 var openOverride by remember { mutableStateOf<FlightLiveState?>(null) }
                 var isPreviewImmersive by remember { mutableStateOf(false) }
                 var isPreviewMuted by remember { mutableStateOf(true) }
+                var previewBackProgress by remember { mutableFloatStateOf(0f) }
+                var activeTopBarMenu by remember { mutableStateOf<HomeTopBarMenu?>(null) }
+                val topBarMenuAnchorBounds = remember { mutableStateMapOf<HomeTopBarMenu, IntRect>() }
                 val previewDetailsProgress = remember { Animatable(0f) }
                 val detailsScope = rememberCoroutineScope()
                 var previewDetailsTravelPx by remember { mutableIntStateOf(1) }
                 var previewDetailsClearancePx by remember { mutableIntStateOf(0) }
+
+                val snapDetailsProgress: (Float) -> Unit = { target ->
+                    detailsScope.launch { previewDetailsProgress.snapTo(target.coerceIn(0f, 1f)) }
+                }
 
                 val animateDetailsTo: (Boolean) -> Unit = { expand ->
                     val changingState = (expand && previewDetailsProgress.targetValue < 0.5f) ||
@@ -326,7 +364,10 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(uiState.previewPhoto == null) {
                     if (uiState.previewPhoto == null) {
                         isPreviewImmersive = false
+                        previewBackProgress = 0f
                         previewDetailsProgress.snapTo(0f)
+                    } else {
+                        activeTopBarMenu = null
                     }
                 }
 
@@ -419,6 +460,15 @@ class MainActivity : ComponentActivity() {
                                 topContentPadding = homeTopBarHeightDp,
                                 bottomContentPadding = PhotoGridBottomClearance,
                                 backdropLayer = homeBackdropLayer,
+                                backdropInvalidationTick = closingBackdropTick,
+                                backdropOverlay = closingPlayback?.let { pb ->
+                                    {
+                                        ClosingPhotoBackdropItem(
+                                            playback = pb,
+                                            boundsRegistry = boundsRegistry
+                                        )
+                                    }
+                                },
                                 pinnedDateHeaderState = pinnedDateHeaderState,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -473,9 +523,11 @@ class MainActivity : ComponentActivity() {
                                     selectedMode = uiState.processingMode,
                                     sortMode = uiState.sortMode,
                                     deleteOriginalAfterProcessing = uiState.deleteOriginalAfterProcessing,
-                                    onWorkModeSelected = { viewModel.setWorkMode(it) },
+                                    onOpenMenu = { activeTopBarMenu = it },
+                                    onAnchorBoundsChanged = { menu, rect ->
+                                        topBarMenuAnchorBounds[menu] = rect
+                                    },
                                     onModeSelected = { viewModel.setProcessingMode(it) },
-                                    onSortModeSelected = { viewModel.setSortMode(it) },
                                     onDeleteOriginalChanged = {
                                         viewModel.setDeleteOriginalAfterProcessing(it)
                                     },
@@ -555,12 +607,12 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    closingFlight?.let { flight ->
+                    closingPlayback?.let { pb ->
                         ClosingPhotoOverlay(
-                            flight = flight,
+                            playback = pb,
                             boundsRegistry = boundsRegistry,
                             onFinished = {
-                                if (closingFlight?.id == flight.id) {
+                                if (closingFlight?.id == pb.flight.id) {
                                     closingFlight = null
                                 }
                             }
@@ -599,7 +651,9 @@ class MainActivity : ComponentActivity() {
                             onToggleMute = { isPreviewMuted = !isPreviewMuted },
                             onDragDetails = dragDetailsBy,
                             onSettleDetails = settleDetailsDrag,
-                            onSetDetailsExpanded = animateDetailsTo
+                            onSetDetailsExpanded = animateDetailsTo,
+                            onSnapDetailsProgress = snapDetailsProgress,
+                            onPredictiveBackProgressChanged = { previewBackProgress = it }
                         )
                     }
 
@@ -612,6 +666,7 @@ class MainActivity : ComponentActivity() {
                         onPreviewPhoto = { openPhotoPreview(it) },
                         isImmersiveInPreview = isPreviewImmersive,
                         detailsProgressInPreview = previewDetailsProgress.value,
+                        previewBackProgress = previewBackProgress,
                         backdropLayer = if (uiState.previewPhoto != null) previewBackdropLayer else homeBackdropLayer,
                         backdropInvalidationKey = if (uiState.previewPhoto != null) ({ 0 }) else homeBackdropInvalidationKey,
                         onDragDetails = dragDetailsBy,
@@ -621,6 +676,16 @@ class MainActivity : ComponentActivity() {
                             previewDetailsTravelPx = travelPx
                         },
                         modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+
+                    HomeTopBarMenuOverlay(
+                        activeMenu = activeTopBarMenu,
+                        anchorBounds = topBarMenuAnchorBounds,
+                        workMode = uiState.workMode,
+                        sortMode = uiState.sortMode,
+                        onWorkModeSelected = { viewModel.setWorkMode(it) },
+                        onSortModeSelected = { viewModel.setSortMode(it) },
+                        onDismiss = { activeTopBarMenu = null }
                     )
                 }
             }
@@ -637,21 +702,12 @@ private fun HomeTopBar(
     selectedMode: MotionPhotoProcessingMode,
     sortMode: PhotoSortMode,
     deleteOriginalAfterProcessing: Boolean,
-    onWorkModeSelected: (MotionPhotoWorkMode) -> Unit,
+    onOpenMenu: (HomeTopBarMenu) -> Unit,
+    onAnchorBoundsChanged: (HomeTopBarMenu, IntRect) -> Unit,
     onModeSelected: (MotionPhotoProcessingMode) -> Unit,
-    onSortModeSelected: (PhotoSortMode) -> Unit,
     onDeleteOriginalChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var isHelpVisible by remember { mutableStateOf(false) }
-    var isSortVisible by remember { mutableStateOf(false) }
-    var isWorkModeMenuExpanded by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val versionName = remember(context) {
-        runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty()
-    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -686,12 +742,27 @@ private fun HomeTopBar(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(modifier = Modifier.padding(end = 4.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .onGloballyPositioned { coords ->
+                                val pos = coords.positionInRoot()
+                                onAnchorBoundsChanged(
+                                    HomeTopBarMenu.WorkMode,
+                                    IntRect(
+                                        left = pos.x.roundToInt(),
+                                        top = pos.y.roundToInt(),
+                                        right = (pos.x + coords.size.width).roundToInt(),
+                                        bottom = (pos.y + coords.size.height).roundToInt()
+                                    )
+                                )
+                            }
+                    ) {
                         Row(
                             modifier = Modifier
                                 .clip(ContinuousRoundedRectangle(14.dp))
                                 .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f))
-                                .clickable { isWorkModeMenuExpanded = true }
+                                .clickable { onOpenMenu(HomeTopBarMenu.WorkMode) }
                                 .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -713,40 +784,24 @@ private fun HomeTopBar(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
-
-                        TopBarDropdownMenu(
-                            expanded = isWorkModeMenuExpanded,
-                            onDismissRequest = { isWorkModeMenuExpanded = false }
-                        ) {
-                            val workModes = listOf(
-                                MotionPhotoWorkMode.EXTRACT to R.string.work_mode_extract,
-                                MotionPhotoWorkMode.CONVERT to R.string.work_mode_convert
-                            )
-                            workModes.forEach { (optionWorkMode, labelRes) ->
-                                val isSelected = workMode == optionWorkMode
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(labelRes)) },
-                                    trailingIcon = {
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    },
-                                    onClick = {
-                                        onWorkModeSelected(optionWorkMode)
-                                        isWorkModeMenuExpanded = false
-                                    }
-                                )
-                            }
-                        }
                     }
 
-                    Box {
+                    Box(
+                        modifier = Modifier.onGloballyPositioned { coords ->
+                            val pos = coords.positionInRoot()
+                            onAnchorBoundsChanged(
+                                HomeTopBarMenu.Sort,
+                                IntRect(
+                                    left = pos.x.roundToInt(),
+                                    top = pos.y.roundToInt(),
+                                    right = (pos.x + coords.size.width).roundToInt(),
+                                    bottom = (pos.y + coords.size.height).roundToInt()
+                                )
+                            )
+                        }
+                    ) {
                         IconButton(
-                            onClick = { isSortVisible = true },
+                            onClick = { onOpenMenu(HomeTopBarMenu.Sort) },
                             modifier = Modifier.size(40.dp)
                         ) {
                             SortModeBadgeIcon(
@@ -755,55 +810,24 @@ private fun HomeTopBar(
                                 cutoutColor = MaterialTheme.colorScheme.surfaceContainerLow
                             )
                         }
-
-                        TopBarDropdownMenu(
-                            expanded = isSortVisible,
-                            onDismissRequest = { isSortVisible = false }
-                        ) {
-                            val sortOptions = listOf(
-                                PhotoSortMode.DATE_DESC to R.string.sort_by_date,
-                                PhotoSortMode.DATE_ASC to R.string.sort_by_date_asc,
-                                PhotoSortMode.VIDEO_SIZE_DESC to R.string.sort_by_video_size,
-                                PhotoSortMode.PHOTO_SIZE_DESC to R.string.sort_by_photo_size,
-                                PhotoSortMode.FILE_SIZE_DESC to R.string.sort_by_file_size
-                            )
-                            sortOptions.forEach { (optionMode, labelRes) ->
-                                val isSelectedOption = sortMode == optionMode
-                                val optionTint = if (isSelectedOption) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(labelRes)) },
-                                    leadingIcon = {
-                                        SortModeBadgeIcon(
-                                            sortMode = optionMode,
-                                            tint = optionTint,
-                                            cutoutColor = MaterialTheme.colorScheme.surfaceContainer
-                                        )
-                                    },
-                                    trailingIcon = {
-                                        if (isSelectedOption) {
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    },
-                                    onClick = {
-                                        onSortModeSelected(optionMode)
-                                        isSortVisible = false
-                                    }
-                                )
-                            }
-                        }
                     }
 
-                    Box {
+                    Box(
+                        modifier = Modifier.onGloballyPositioned { coords ->
+                            val pos = coords.positionInRoot()
+                            onAnchorBoundsChanged(
+                                HomeTopBarMenu.Help,
+                                IntRect(
+                                    left = pos.x.roundToInt(),
+                                    top = pos.y.roundToInt(),
+                                    right = (pos.x + coords.size.width).roundToInt(),
+                                    bottom = (pos.y + coords.size.height).roundToInt()
+                                )
+                            )
+                        }
+                    ) {
                         IconButton(
-                            onClick = { isHelpVisible = true },
+                            onClick = { onOpenMenu(HomeTopBarMenu.Help) },
                             modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
@@ -812,74 +836,6 @@ private fun HomeTopBar(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-
-                    TopBarDropdownMenu(
-                        expanded = isHelpVisible,
-                        onDismissRequest = { isHelpVisible = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.keep_photo_only_help)) },
-                            onClick = { isHelpVisible = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.keep_video_only_help)) },
-                            onClick = { isHelpVisible = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.split_both_parts_help)) },
-                            onClick = { isHelpVisible = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.convert_android_help)) },
-                            onClick = { isHelpVisible = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.convert_apple_help)) },
-                            onClick = { isHelpVisible = false }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = stringResource(R.string.processing_mode_delete_original_help),
-                                    modifier = Modifier.padding(top = 6.dp)
-                                )
-                            },
-                            onClick = { isHelpVisible = false }
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        val repoLabel = stringResource(R.string.github_repository)
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (versionName.isNotEmpty()) {
-                                        "v$versionName · $repoLabel"
-                                    } else {
-                                        repoLabel
-                                    }
-                                )
-                            },
-                            trailingIcon = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            onClick = {
-                                isHelpVisible = false
-                                val repoIntent = Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("https://github.com/lsy223622/MotionPhotoManager")
-                                )
-                                runCatching {
-                                    context.startActivity(repoIntent)
-                                }.onFailure {
-                                    Toast.makeText(context, R.string.open_link_failed, Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        )
-                    }
                     }
                 }
             }
@@ -891,6 +847,170 @@ private fun HomeTopBar(
                 onModeSelected = onModeSelected,
                 onDeleteOriginalChanged = onDeleteOriginalChanged
             )
+    }
+}
+
+@Composable
+private fun HomeTopBarMenuOverlay(
+    activeMenu: HomeTopBarMenu?,
+    anchorBounds: Map<HomeTopBarMenu, IntRect>,
+    workMode: MotionPhotoWorkMode,
+    sortMode: PhotoSortMode,
+    onWorkModeSelected: (MotionPhotoWorkMode) -> Unit,
+    onSortModeSelected: (PhotoSortMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val versionName = remember(context) {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+    }
+    var renderedMenu by remember { mutableStateOf(activeMenu) }
+    if (activeMenu != null) {
+        renderedMenu = activeMenu
+    }
+    val menuToRender = renderedMenu ?: return
+    val anchor = anchorBounds[menuToRender] ?: return
+
+    TopBarDropdownOverlay(
+        expanded = activeMenu != null,
+        anchorBounds = anchor,
+        onDismissRequest = onDismiss
+    ) {
+        when (menuToRender) {
+            HomeTopBarMenu.WorkMode -> {
+                val workModes = listOf(
+                    MotionPhotoWorkMode.EXTRACT to R.string.work_mode_extract,
+                    MotionPhotoWorkMode.CONVERT to R.string.work_mode_convert
+                )
+                workModes.forEach { (optionWorkMode, labelRes) ->
+                    val isSelected = workMode == optionWorkMode
+                    DropdownMenuItem(
+                        text = { Text(stringResource(labelRes)) },
+                        trailingIcon = {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        },
+                        onClick = {
+                            onWorkModeSelected(optionWorkMode)
+                            onDismiss()
+                        }
+                    )
+                }
+            }
+
+            HomeTopBarMenu.Sort -> {
+                val sortOptions = listOf(
+                    PhotoSortMode.DATE_DESC to R.string.sort_by_date,
+                    PhotoSortMode.DATE_ASC to R.string.sort_by_date_asc,
+                    PhotoSortMode.VIDEO_SIZE_DESC to R.string.sort_by_video_size,
+                    PhotoSortMode.PHOTO_SIZE_DESC to R.string.sort_by_photo_size,
+                    PhotoSortMode.FILE_SIZE_DESC to R.string.sort_by_file_size
+                )
+                sortOptions.forEach { (optionMode, labelRes) ->
+                    val isSelectedOption = sortMode == optionMode
+                    val optionTint = if (isSelectedOption) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(labelRes)) },
+                        leadingIcon = {
+                            SortModeBadgeIcon(
+                                sortMode = optionMode,
+                                tint = optionTint,
+                                cutoutColor = MaterialTheme.colorScheme.surfaceContainer
+                            )
+                        },
+                        trailingIcon = {
+                            if (isSelectedOption) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        },
+                        onClick = {
+                            onSortModeSelected(optionMode)
+                            onDismiss()
+                        }
+                    )
+                }
+            }
+
+            HomeTopBarMenu.Help -> {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.keep_photo_only_help)) },
+                    onClick = onDismiss
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.keep_video_only_help)) },
+                    onClick = onDismiss
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.split_both_parts_help)) },
+                    onClick = onDismiss
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.convert_android_help)) },
+                    onClick = onDismiss
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.convert_apple_help)) },
+                    onClick = onDismiss
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = stringResource(R.string.processing_mode_delete_original_help),
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    },
+                    onClick = onDismiss
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                val repoLabel = stringResource(R.string.github_repository)
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (versionName.isNotEmpty()) {
+                                "v$versionName · $repoLabel"
+                            } else {
+                                repoLabel
+                            }
+                        )
+                    },
+                    trailingIcon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    onClick = {
+                        onDismiss()
+                        val repoIntent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://github.com/lsy223622/MotionPhotoManager")
+                        )
+                        runCatching {
+                            context.startActivity(repoIntent)
+                        }.onFailure {
+                            Toast.makeText(context, R.string.open_link_failed, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -1295,17 +1415,22 @@ private data class OptionMetric(
 )
 
 @Composable
-private fun TopBarDropdownMenu(
+private fun TopBarDropdownOverlay(
     expanded: Boolean,
+    anchorBounds: IntRect,
     onDismissRequest: () -> Unit,
     offset: DpOffset = DpOffset(0.dp, 6.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val progress = remember { Animatable(0f) }
-    var pivotX by remember { mutableStateOf(0.85f) }
+    var reboundJob by remember { mutableStateOf<Job?>(null) }
+    var pivotX by remember { mutableFloatStateOf(0.85f) }
 
     LaunchedEffect(expanded) {
+        reboundJob?.cancel()
+        reboundJob = null
         progress.animateTo(
             targetValue = if (expanded) 1f else 0f,
             animationSpec = spring(
@@ -1315,72 +1440,108 @@ private fun TopBarDropdownMenu(
         )
     }
 
+    PredictiveBackHandler(enabled = expanded) { backEvents ->
+        reboundJob?.cancel()
+        reboundJob = null
+        val startProgress = progress.value.coerceIn(0.1f, 1f)
+        try {
+            backEvents.collect { event ->
+                val p = event.progress.coerceIn(0f, 1f)
+                progress.snapTo((startProgress * (1f - p * 0.50f)).coerceIn(0f, 1f))
+            }
+            onDismissRequest()
+        } catch (_: CancellationException) {
+            reboundJob = scope.launch {
+                progress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                )
+            }
+        }
+    }
+
     if (!expanded && progress.value <= 0.004f) return
 
     val verticalGapPx = with(density) { offset.y.roundToPx() }
     val horizontalOffsetPx = with(density) { offset.x.roundToPx() }
     val marginPx = with(density) { 8.dp.roundToPx() }
 
-    val positionProvider = remember(verticalGapPx, horizontalOffsetPx, marginPx) {
-        object : PopupPositionProvider {
-            override fun calculatePosition(
-                anchorBounds: IntRect,
-                windowSize: IntSize,
-                layoutDirection: LayoutDirection,
-                popupContentSize: IntSize
-            ): IntOffset {
-                val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
-                val preferredX = anchorBounds.right - popupContentSize.width + horizontalOffsetPx
-                val x = preferredX.coerceIn(marginPx, maxX)
-
-                val belowY = anchorBounds.bottom + verticalGapPx
-                val aboveY = anchorBounds.top - popupContentSize.height - verticalGapPx
-                val y = if (belowY + popupContentSize.height + marginPx <= windowSize.height) {
-                    belowY
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (expanded) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismissRequest
+                    )
                 } else {
-                    aboveY.coerceAtLeast(marginPx)
+                    Modifier
                 }
-
-                if (popupContentSize.width > 0) {
-                    pivotX = ((anchorBounds.center.x - x).toFloat() / popupContentSize.width.toFloat())
-                        .coerceIn(0.15f, 0.92f)
-                }
-                return IntOffset(x, y)
-            }
-        }
-    }
-
-    Popup(
-        popupPositionProvider = positionProvider,
-        onDismissRequest = onDismissRequest,
-        properties = PopupProperties(
-            focusable = expanded,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true
-        )
+            )
     ) {
-        Surface(
-            shape = TopBarDropdownShape,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            tonalElevation = 3.dp,
-            shadowElevation = 6.dp,
+        Box(
             modifier = Modifier
-                .graphicsLayer {
-                    val p = progress.value.coerceIn(0f, 1f)
-                    scaleX = 0.84f + 0.16f * p
-                    scaleY = 0.78f + 0.22f * p
-                    alpha = (p * 1.35f).coerceIn(0f, 1f)
-                    transformOrigin = TransformOrigin(pivotX, 0f)
+                .fillMaxSize()
+                .layout { measurable, constraints ->
+                    val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+                    val placeable = measurable.measure(looseConstraints)
+                    val windowWidth = constraints.maxWidth
+                    val windowHeight = constraints.maxHeight
+                    val maxX = (windowWidth - placeable.width - marginPx).coerceAtLeast(marginPx)
+                    val preferredX = anchorBounds.right - placeable.width + horizontalOffsetPx
+                    val x = preferredX.coerceIn(marginPx, maxX)
+
+                    val belowY = anchorBounds.bottom + verticalGapPx
+                    val aboveY = anchorBounds.top - placeable.height - verticalGapPx
+                    val y = if (belowY + placeable.height + marginPx <= windowHeight) {
+                        belowY
+                    } else {
+                        aboveY.coerceAtLeast(marginPx)
+                    }
+
+                    if (placeable.width > 0) {
+                        pivotX = ((anchorBounds.center.x - x).toFloat() / placeable.width.toFloat())
+                            .coerceIn(0.15f, 0.92f)
+                    }
+
+                    layout(windowWidth, windowHeight) {
+                        placeable.placeRelative(x, y)
+                    }
                 }
         ) {
-            Column(
+            Surface(
+                shape = TopBarDropdownShape,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 3.dp,
+                shadowElevation = 6.dp,
                 modifier = Modifier
-                    .width(IntrinsicSize.Max)
-                    .widthIn(min = 112.dp, max = 300.dp)
-                    .padding(vertical = 8.dp)
-                    .verticalScroll(rememberScrollState()),
-                content = content
-            )
+                    .graphicsLayer {
+                        val p = progress.value.coerceIn(0f, 1f)
+                        scaleX = 0.84f + 0.16f * p
+                        scaleY = 0.78f + 0.22f * p
+                        alpha = (p * 1.35f).coerceIn(0f, 1f)
+                        transformOrigin = TransformOrigin(pivotX, 0f)
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(IntrinsicSize.Max)
+                        .widthIn(min = 112.dp, max = 300.dp)
+                        .padding(vertical = 8.dp)
+                        .verticalScroll(rememberScrollState()),
+                    content = content
+                )
+            }
         }
     }
 }

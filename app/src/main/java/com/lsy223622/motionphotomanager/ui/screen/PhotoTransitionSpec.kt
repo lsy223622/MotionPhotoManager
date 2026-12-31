@@ -1,5 +1,6 @@
 package com.lsy223622.motionphotomanager.ui.screen
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Stable
@@ -40,8 +41,47 @@ internal data class ClosingPhotoFlight(
     val isSelected: Boolean,
     val isMuted: Boolean,
     val showSelectionControls: Boolean = false,
+    val initialVelocity: Offset = Offset.Zero,
     val liveState: FlightLiveState = FlightLiveState(startRect, startCornerDp, startScrimAlpha)
 )
+
+@Stable
+internal class ClosingFlightPlayback(
+    val flight: ClosingPhotoFlight,
+    initialDestRect: Rect?
+) {
+    val progress = Animatable(0f)
+    val momentumOffsetX = Animatable(0f)
+    val momentumOffsetY = Animatable(0f)
+    var lastValidDestRect: Rect? = initialDestRect
+    var hasLiveDest: Boolean = initialDestRect != null
+
+    fun computeRect(boundsRegistry: PhotoBoundsRegistry, viewportWidth: Int, viewportHeight: Int): Rect {
+        val t = progress.value.coerceIn(0f, 1f)
+        val liveDest = boundsRegistry.getBounds(flight.photo.id)
+        hasLiveDest = liveDest != null
+        if (liveDest != null) {
+            lastValidDestRect = liveDest
+        }
+        val dest = liveDest ?: lastValidDestRect
+        val baseRect = if (dest != null) {
+            lerpRect(flight.startRect, dest, t)
+        } else {
+            val fallbackW = flight.startRect.width * 0.55f
+            val fallbackH = flight.startRect.height * 0.55f
+            val cx = viewportWidth / 2f
+            val cy = viewportHeight / 2f
+            val centerEndRect = Rect(
+                left = cx - fallbackW / 2f,
+                top = cy - fallbackH / 2f,
+                right = cx + fallbackW / 2f,
+                bottom = cy + fallbackH / 2f
+            )
+            lerpRect(flight.startRect, centerEndRect, t)
+        }
+        return baseRect.translate(momentumOffsetX.value, momentumOffsetY.value)
+    }
+}
 
 @Stable
 internal class PhotoBoundsRegistry {
